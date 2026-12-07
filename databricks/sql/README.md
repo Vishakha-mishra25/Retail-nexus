@@ -1,0 +1,1 @@
+Version-controlled SQL DDL and validation queries will be added in the data engineering phase.\n

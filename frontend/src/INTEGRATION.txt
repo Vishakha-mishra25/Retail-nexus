@@ -1,0 +1,35 @@
+RETAIL NEXUS AI — Agent Control Room + Global Copilot UI
+
+Copy these four files into frontend/src/:
+- AgentWorkspace.tsx
+- agent-control-room.css
+- CopilotPanel.tsx
+- copilot.css
+
+App.tsx integration:
+1. Keep/import:
+   import AgentWorkspace from "./AgentWorkspace";
+   import CopilotPanel from "./CopilotPanel";
+2. Add state inside App():
+   const [copilotOpen, setCopilotOpen] = useState(false);
+3. Render <AgentWorkspace /> where the Agent Control Room page/section should appear.
+4. Render:
+   <CopilotPanel
+     open={copilotOpen}
+     onClose={() => setCopilotOpen(false)}
+     onOpen={() => setCopilotOpen(true)}
+     activeContext="Multi-Agent Command Centre · Current investigation"
+   />
+5. Add a sidebar nav action that calls setCopilotOpen(true) for "AI Copilot".
+6. Add `import "./agent-control-room.css";` is already included in AgentWorkspace.tsx? Add it at the top if you want styles loaded:
+   AgentWorkspace.tsx currently imports only "./agent-control-room.css" via its own import.
+
+Existing backend endpoints used:
+- GET /api/v1/agents/analyze?limit=100
+- POST /api/v1/copilot/ask
+
+Important implementation truth:
+- The current agent API snapshot only returns Inventory Intelligence, Supply Chain Exception and Revenue & Margin Recovery. The other four cards are shown as Planned until their backend services exist.
+- Agent thread/investigation rows are derived from actual API findings; no fake metrics or fabricated agent handoffs are displayed.
+- The Copilot sends the same API request shape as the existing endpoint: { question, conversation }.
+- "Apply" and real-system execution are intentionally not implemented in this UI.
