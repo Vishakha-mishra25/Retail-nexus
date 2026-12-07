@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./agent-control-room.css";
+import { formatUSD } from "./currency";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
@@ -49,7 +50,7 @@ const agentKey = (name: string) => {
   if (n.includes("verification") || n.includes("learning")) return "learning";
   return "";
 };
-const money = (v: number | null) => v == null ? "Not quantified" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(v);
+const money = (v: number | null) => v == null ? "Not quantified" : formatUSD(v);
 
 export default function AgentWorkspace() {
   const [agentData, setAgentData] = useState<AgentResult | null>(null);

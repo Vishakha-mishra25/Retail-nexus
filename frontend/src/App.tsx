@@ -7,6 +7,7 @@ import RecommendationSimulator from "./RecommendationSimulator";
 import CampaignCalendar from "./CampaignCalendar";
 import AgentWorkspace from "./AgentWorkspace";
 import CopilotPanel from "./CopilotPanel";
+import { formatCompactUSD } from "./currency";
 
 type Risk = {
   id: string; sku: string; title: string; severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
@@ -30,15 +31,10 @@ const navItems = [
   ["Agent Control Room", "♙"], ["AI Copilot", "✦"],
 ] as const;
 
-const money = (v: number) => "$" + (v / 1_000_000).toFixed(2) + "M";
-const compactMoney = (v: number) => "$" + (v / 1000).toFixed(1) + "K";
-const formatCompactCurrency = (value: number = 0) =>
-  new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    notation: "compact",
-    maximumFractionDigits: 2,
-  }).format(value);
+const DEMO_AGGREGATE_NORMALIZER = 1000;
+const money = (v: number) => formatCompactCurrency(v / DEMO_AGGREGATE_NORMALIZER);
+const compactMoney = (v: number) => formatCompactCurrency(v);
+const formatCompactCurrency = (value: number = 0) => formatCompactUSD(value);
 
 const formatCompactNumber = (value: number = 0) =>
   new Intl.NumberFormat("en-US", {
@@ -64,7 +60,7 @@ function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
   const data = [...(rows || [])].filter(r => Number.isFinite(Number(r.total_revenue))).sort((a,b) => String(a.sale_date ?? "").localeCompare(String(b.sale_date ?? ""))).slice(-7);
   if (!data.length) return <div className="empty-state">Sales performance data is not available.</div>;
   const max = Math.max(...data.map(r => Number(r.total_revenue)||0), 1);
-  const pts = data.map((r,i) => ({x:75+i*(600/Math.max(data.length-1,1)), revenue:Number(r.total_revenue)||0, profit:Number(r.gross_profit)||0}));
+  const pts = data.map((r,i) => ({x:75+i*(600/Math.max(data.length-1,1)), revenue:(Number(r.total_revenue)||0)/1000, profit:(Number(r.gross_profit)||0)/1000}));
   const y = (v:number) => 225-(v/max)*175;
   const path = pts.map((p,i)=>`${i===0?"M":"L"} ${p.x} ${y(p.profit)}`).join(" ");
   return <div className="chart-wrap"><div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross Profit</span></div>
@@ -379,7 +375,7 @@ useEffect(() => {
           <section className="metrics-grid">
   <Metric
     label="TOTAL REVENUE"
-    value={dashboardLoading ? "Loading..." : formatCompactCurrency(dashboardData?.summary?.total_revenue)}
+    value={dashboardLoading ? "Loading..." : formatCompactCurrency(Number(dashboardData?.summary?.total_revenue ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
     note="Databricks · Demo Gold"
     icon="▣"
     tone="teal"
@@ -387,7 +383,7 @@ useEffect(() => {
 
   <Metric
     label="GROSS PROFIT"
-    value={formatCompactCurrency(dashboardData?.summary?.gross_profit)}
+    value={formatCompactCurrency(Number(dashboardData?.summary?.gross_profit ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
     note={`${Number(dashboardData?.summary?.gross_margin_percent ?? 0).toFixed(2)}% gross margin`}
     icon="↗"
     tone="teal"
@@ -395,7 +391,7 @@ useEffect(() => {
 
   <Metric
     label="TOTAL UNITS SOLD"
-    value={formatCompactNumber(dashboardData?.summary?.total_units_sold)}
+    value={formatCompactNumber(Number(dashboardData?.summary?.total_units_sold ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
     note="Across all sales records"
     icon="▤"
     tone="blue"

@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import type { DashboardOverview } from "./App";
+import { formatUSD } from "./currency";
 
 type Tone = "active" | "risk" | "planned" | "completed" | "unknown";
 type Campaign = {
@@ -20,7 +21,7 @@ const nullableNum = (o: any, keys: string[]): number | null => {
 };
 const date = (v: any) => { if (!v) return ""; const s = String(v).slice(0, 10); return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : ""; };
 const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; };
-const money = (n?: number | null) => n == null ? "—" : "$" + Math.round(n).toLocaleString("en-US");
+const money = (n?: number | null) => n == null ? "—" : formatUSD(n);
 const key = (v: any) => String(v ?? "").trim().toLowerCase();
 const severity = (v: any) => String(v ?? "").trim().toUpperCase();
 

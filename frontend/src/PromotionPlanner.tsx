@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DashboardOverview } from "./App";
+import { formatUSD } from "./currency";
 
 type Props = {
   onNavigate: (page: string) => void;
@@ -28,7 +29,7 @@ type Evaluation = {
   can_create: boolean; evaluated_at: string; evidence_note: string;
 };
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
-const money = (n: number) => `$${Number(n || 0).toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+const money = (n: number) => formatUSD(n, 2);
 const fmt = (n: number | null) => n == null ? "Not available" : `${n.toLocaleString()} units`;
 
 export default function PromotionPlanner({ onNavigate, dashboardData, authToken }: Props) {

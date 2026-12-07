@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DashboardOverview } from "./App";
+import { formatUSD } from "./currency";
 
 type Props = {
   onNavigate: (label: string) => void;
@@ -17,7 +18,7 @@ type Inputs = {
   data_environment?: string;
 };
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
-const money = (n?: number) => n === undefined || !Number.isFinite(n) ? "Not available" : new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 0 }).format(n);
+const money = (n?: number) => formatUSD(n);
 const get = (row: any, keys: string[]) => {
   if (!row) return undefined;
   const values = new Map(Object.entries(row).map(([k, v]) => [k.toLowerCase(), v]));

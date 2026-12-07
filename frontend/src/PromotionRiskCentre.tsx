@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { formatUSD } from "./currency";
 
 type Severity = "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
 type RiskRecord = {
@@ -13,7 +14,7 @@ const val = (r:Record<string,any>, keys:string[], fallback:string|number="—") 
   return fallback;
 };
 const num = (v:any) => Number.isFinite(Number(v)) ? Number(v) : 0;
-const fmt = (n:number) => new Intl.NumberFormat("en-IN",{style:"currency",currency:"INR",maximumFractionDigits:0}).format(n);
+const fmt = (n:number) => formatUSD(n);
 const severity = (v:any):Severity => {
   const s=String(v??"LOW").toUpperCase();
   return (["CRITICAL","HIGH","MEDIUM","LOW"].includes(s)?s:"LOW") as Severity;
@@ -63,7 +64,7 @@ function makeRecords(data:any):RiskRecord[] {
     }
     // Campaign risk is a distinct business risk, not an inventory row.
     // Estimate exposed sales using planned campaign units × selling price ×
-    // a visible severity-weight assumption; never report a silent ₹0 merely
+    // a visible severity-weight assumption; never report a silent $0 merely
     // because on-hand stock is above the reorder point.
     const campaignPlans = data?.marketing_campaign_plan_sim ?? [];
     const campaignRisk = data?.campaign_risk_analysis ?? [];
