@@ -1,0 +1,20 @@
+Retail Nexus AI - Revenue & Gross Profit chart fix
+
+File changed:
+  frontend/src/App.tsx
+
+Cause:
+  RevenueChart calculated its Y-axis maximum from raw total_revenue values,
+  but plotted revenue and gross_profit after dividing them by 1,000.
+  This mixed units and compressed the plotted series near zero.
+
+Fix:
+  Plot both series in the same raw units used by the Y-axis.
+  Currency formatting remains handled by the existing formatter.
+
+No Databricks records, KPI formulas, API responses, or environment settings were changed.
+
+Deployment:
+  Redeploy the frontend after replacing the updated source.
+  Keep your local .env files private; this patch archive intentionally excludes
+  .env, .git, .venv, node_modules, and build output.

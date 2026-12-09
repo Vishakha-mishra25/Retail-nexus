@@ -79,7 +79,16 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
     const poMatches = poRows.filter(r => exactSku(r) && (!storeId || storeId === "—" || String(get(r, ["store_id", "store_code", "location_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase()) && (!selectedPoId || String(get(r, ["po_id", "purchase_order_id"]) ?? "").trim().toLowerCase() === selectedPoId.trim().toLowerCase()));
     // The selected risk record is a valid SKU/store evidence source too. Keep it as
     // a fallback when the inputs endpoint returns no matching rows (e.g. legacy IDs).
-    const inventoryEvidence = inventory ?? (Object.keys(raw ?? {}).length ? raw : undefined);
+    const campaignRiskRows = ds.campaign_risk_analysis ?? [];
+    const campaignRisk = campaignRiskRows.find((r:any) =>
+      String(get(r, ["product_id"]) ?? "").trim().toLowerCase() === sku.trim().toLowerCase() &&
+      (!storeId || String(get(r, ["store_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase())
+    );
+    // Campaign risk analysis is the authoritative joined record for campaign stock,
+    // projected stock, supplier and replenishment fields.
+    const inventoryEvidence = campaignRisk
+      ? { ...(inventory ?? {}), ...campaignRisk, ...raw }
+      : (inventory ?? (Object.keys(raw ?? {}).length ? raw : undefined));
     // Daily simulation sales are exact SKU/store records; legacy aggregated sales remain excluded.
     const salesMatches: any[] = (ds.sim_sales_daily ?? []).filter(r => exactSku(r) && (!storeId || storeId === "—" || String(get(r, ["store_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase()));
     const price = num(get(product, ["selling_price", "current_selling_price", "avg_selling_price", "unit_price", "price"]) ?? get(inventoryEvidence, ["selling_price", "unit_price", "price"]));

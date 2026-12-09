@@ -1,0 +1,56 @@
+# Render Blueprint for Retail Nexus AI
+# Deploy the FastAPI backend as a Render Web Service.
+# Keep secrets in Render Environment settings; never commit .env.
+
+services:
+  - type: web
+    name: retail-nexus-ai-api
+    runtime: python
+    plan: starter
+    region: singapore
+    buildCommand: pip install .
+    startCommand: uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.11
+      - key: APP_ENV
+        value: production
+      - key: APP_NAME
+        value: retail-nexus-api
+      - key: LOG_LEVEL
+        value: INFO
+      # Set this to the deployed frontend origin, e.g. https://your-app.vercel.app
+      - key: CORS_ORIGINS_RAW
+        sync: false
+      # Databricks SQL Warehouse connection
+      - key: DATABRICKS_SERVER_HOSTNAME
+        sync: false
+      - key: DATABRICKS_HTTP_PATH
+        sync: false
+      - key: DATABRICKS_TOKEN
+        sync: false
+      - key: DATABRICKS_CATALOG
+        value: retail_nexus
+      - key: DATABRICKS_SCHEMA
+        value: demo_gold
+      # Required: generate a long random value and set it in Render
+      - key: AUTH_SECRET_KEY
+        generateValue: true
+      # Optional bootstrap administrator; configure once in Render
+      - key: AUTH_BOOTSTRAP_ADMIN_EMAIL
+        sync: false
+      - key: AUTH_BOOTSTRAP_ADMIN_PASSWORD
+        sync: false
+      - key: AUTH_BOOTSTRAP_ADMIN_NAME
+        value: Retail Nexus Administrator
+      # Optional LLM configuration; leave disabled until approved credentials are available
+      - key: LLM_ENABLED
+        value: "false"
+      - key: LLM_PROVIDER
+        value: mock
+      # Persistent SQLite storage requires a Render disk. If you add one, set these paths to /var/data.
+      - key: AUTH_DB_PATH
+        value: data/retail_nexus_auth.db
+      - key: APPROVAL_DB_PATH
+        value: data/retail_nexus_ops.db

@@ -87,6 +87,11 @@ function makeRecords(data:any):RiskRecord[] {
       const exposure=Math.round(exposedUnits*price);
       const rec=recById.get(id) ?? {};
       const plan=campaignPlans.find((x:any)=>String(x.campaign_id)===id) ?? {};
+      const relatedPOs=simPOs.filter((po:any)=>
+        String(po.product_id??"").toLowerCase()===sku.toLowerCase() &&
+        String(po.store_id??"").toLowerCase()===store.toLowerCase()
+      );
+      const preferredPO=relatedPOs.find((po:any)=>String(po.order_status??"").toUpperCase()==="OPEN") ?? relatedPOs[0] ?? {};
       rows.push({
         id, title:String(r.campaign_name??plan.campaign_name??`${sku} campaign risk`),
         sku, product:String(inv.product_name??sku), campaign:store,
@@ -94,7 +99,15 @@ function makeRecords(data:any):RiskRecord[] {
         exposure, cause:`Campaign: ${r.campaign_name??id}; planned units: ${planned}; on-hand stock: ${num(r.stock_quantity)}; projected stock after campaign: ${num(r.projected_stock_with_campaign)}; overdue PO units: ${num(r.overdue_quantity)}. Estimated revenue exposure uses planned units × selling price × ${Math.round(riskFactor*100)}% severity assumption.`,
         next:String(rec.recommended_action??"Review campaign quantity, stock cover and supplier replenishment before approval."),
         status:String(rec.approval_status??"PENDING_REVIEW"), source:"Campaign",
-        raw:{...r,...rec,...plan,selling_price:price,estimated_exposed_units:exposedUnits,risk_factor:riskFactor}
+        raw:{...r,...rec,...plan,...preferredPO,
+          po_id:preferredPO.po_id??r.po_id,
+          expected_delivery_date:preferredPO.expected_delivery_date??r.next_expected_delivery,
+          supplier_id:r.supplier_id??preferredPO.supplier_id,
+          supplier_name:r.supplier_name??preferredPO.supplier_name,
+          supplier_region:r.supplier_region??preferredPO.supplier_region,
+          po_status:preferredPO.order_status??r.po_status??"No open PO",
+          selling_price:price,estimated_exposed_units:exposedUnits,risk_factor:riskFactor,
+          related_purchase_orders:relatedPOs}
       });
     }
     return rows.sort((a,b)=>["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(a.severity)-["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(b.severity));

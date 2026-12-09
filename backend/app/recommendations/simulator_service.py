@@ -119,6 +119,27 @@ class RecommendationSimulatorService:
                         str(self._get(row, "store_name", "location_name") or store),
                     )
 
+        # Campaign risk analysis is the joined campaign-level source of truth
+        # for planned demand, projected stock, supplier enrichment and PO ETA.
+        try:
+            gold_tables = set(self.repository.list_tables("demo_gold"))
+            if "campaign_risk_analysis" in gold_tables:
+                campaign_rows = self.repository.get_simulator_rows(
+                    "demo_gold", "campaign_risk_analysis", sku.strip(),
+                    store_id=store_id, limit=1000
+                )
+                datasets["campaign_risk_analysis"] = campaign_rows
+                source_status["campaign_risk_analysis"] = {
+                    "status": "AVAILABLE" if campaign_rows else "NO_MATCHING_SKU_ROWS",
+                    "rows": len(campaign_rows), "scope": "SKU_AND_STORE" if store_id else "SKU",
+                }
+            else:
+                datasets["campaign_risk_analysis"] = []
+                source_status["campaign_risk_analysis"] = {"status": "TABLE_NOT_FOUND", "rows": 0}
+        except Exception as exc:
+            datasets["campaign_risk_analysis"] = []
+            source_status["campaign_risk_analysis"] = {"status": "READ_ERROR", "rows": 0, "detail": str(exc)[:240]}
+
         # The operational simulation dataset is the authoritative SKU/store source
         # for this workspace. Read it separately from legacy Demo Gold aggregates.
         try:

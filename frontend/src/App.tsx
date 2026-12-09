@@ -60,7 +60,7 @@ function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
   const data = [...(rows || [])].filter(r => Number.isFinite(Number(r.total_revenue))).sort((a,b) => String(a.sale_date ?? "").localeCompare(String(b.sale_date ?? ""))).slice(-7);
   if (!data.length) return <div className="empty-state">Sales performance data is not available.</div>;
   const max = Math.max(...data.map(r => Number(r.total_revenue)||0), 1);
-  const pts = data.map((r,i) => ({x:75+i*(600/Math.max(data.length-1,1)), revenue:(Number(r.total_revenue)||0)/1000, profit:(Number(r.gross_profit)||0)/1000}));
+  const pts = data.map((r,i) => ({x:75+i*(600/Math.max(data.length-1,1)), revenue:(Number(r.total_revenue)||0), profit:(Number(r.gross_profit)||0)}));
   const y = (v:number) => 225-(v/max)*175;
   const path = pts.map((p,i)=>`${i===0?"M":"L"} ${p.x} ${y(p.profit)}`).join(" ");
   return <div className="chart-wrap"><div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross Profit</span></div>

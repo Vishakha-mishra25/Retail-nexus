@@ -27,11 +27,11 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const severity=String(val(risk,["severity"],"—"));
   const exposure=Number(risk?.exposure??raw?.revenue_exposure??raw?.order_value??0);
   const stock=val(raw,["stock_quantity","available_stock","on_hand_quantity"]);
-  const shortage=val(raw,["shortage_quantity","stockout_quantity"]);
-  const coverage=val(raw,["stock_coverage_percent","stock_cover_days","days_of_cover"]);
-  const po=String(val(raw,["po_id","purchase_order_id"]));
+  const shortage=val(raw,["projected_shortage_units","reorder_gap_units","shortage_quantity","stockout_quantity"],"0");
+  const coverage=val(raw,["coverage_days","stock_cover_days","days_of_cover","stock_coverage_percent"]);
+  const po=String(val(raw,["po_id","purchase_order_id"],"No open PO"));
   const supplier=String(val(raw,["supplier_name","supplier_id"]));
-  const eta=String(val(raw,["expected_delivery_date","expected_date"]));
+  const eta=String(val(raw,["next_expected_delivery","expected_delivery_date","expected_date"],"No ETA scheduled"));
   const cause=String(val(risk,["cause"],"The connected source record does not provide a root-cause narrative."));
   const recommendation=String(val(risk,["next"],"Review the source evidence and validate an appropriate operational action."));
   const context=useMemo(()=>({risk_id:riskId,sku,product,campaign,severity,exposure,source_record:raw}),[riskId,sku,product,campaign,severity,exposure,raw]);

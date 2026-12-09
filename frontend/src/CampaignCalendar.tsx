@@ -32,16 +32,17 @@ function assessCampaign(p: any, inventoryRows: any[], poRows: any[], today: stri
   const quantity = num(p, ["planned_quantity"]);
   const invMatches = inventoryRows.filter(r =>
     (key(r.sku ?? r.sku_id ?? r.product_id) === key(sku)) && key(r.store_id) === key(store));
-  const inv = invMatches.sort((a,b) => date(b.as_of_date).localeCompare(date(a.as_of_date)))[0];
+  const matchedInventory = invMatches.sort((a,b) => date(b.as_of_date ?? b.snapshot_date).localeCompare(date(a.as_of_date ?? a.snapshot_date)))[0];
+  const inv = matchedInventory ? { ...p, ...matchedInventory } : (p.stock_quantity !== undefined ? p : undefined);
   const pos = poRows.filter(r => key(r.sku ?? r.sku_id ?? r.product_id) === key(sku) && key(r.store_id) === key(store));
-  const openPOs = pos.filter(r => !["DELIVERED", "CLOSED", "CANCELLED", "RECEIVED"].includes(severity(r.po_status)));
-  const incoming = inv ? num(inv, ["incoming_quantity"]) : 0;
+  const openPOs = pos.filter(r => !["DELIVERED", "CLOSED", "CANCELLED", "RECEIVED"].includes(severity(r.po_status ?? r.order_status)));
+  const incoming = inv ? num(inv, ["incoming_quantity", "outstanding_quantity"]) : 0;
   const stock = inv ? nullableNum(inv, ["stock_quantity"]) : null;
-  const available = inv ? nullableNum(inv, ["available_after_incoming"]) : null;
-  const shortage = inv ? num(inv, ["shortage_quantity"]) : 0;
-  const invRisk = severity(inv?.inventory_risk_level ?? inv?.promotion_risk);
-  const nextDelivery = date(inv?.next_delivery_date) || openPOs.map(r => date(r.expected_delivery_date)).filter(Boolean).sort()[0] || "";
-  const evidenceDate = date(inv?.as_of_date);
+  const available = inv ? (nullableNum(inv, ["available_after_incoming"]) ?? ((stock ?? 0) + incoming)) : null;
+  const shortage = inv ? num(inv, ["projected_shortage_units", "shortage_quantity"]) : 0;
+  const invRisk = severity(inv?.campaign_risk_level ?? inv?.inventory_risk_level ?? inv?.promotion_risk);
+  const nextDelivery = date(inv?.next_delivery_date ?? inv?.next_expected_delivery) || openPOs.map(r => date(r.expected_delivery_date)).filter(Boolean).sort()[0] || "";
+  const evidenceDate = date(inv?.as_of_date ?? inv?.snapshot_date);
   const riskReasons: string[] = [];
   const poRisk: string[] = [];
   if (!inv) riskReasons.push("No matching SKU/store inventory record; stock risk cannot be verified.");
@@ -85,9 +86,17 @@ function assessCampaign(p: any, inventoryRows: any[], poRows: any[], today: stri
 
 export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
   const today = todayISO();
-  const inventoryRows = dashboardData?.inventory_risks ?? [];
-  const poRows = dashboardData?.purchase_order_analytics ?? [];
-  const campaigns: Campaign[] = (dashboardData?.marketing_campaign_plan ?? [])
+  const inventoryRows = [...(dashboardData?.inventory_risks ?? []), ...(dashboardData?.sim_inventory ?? [])];
+  const poRows = [...(dashboardData?.purchase_order_analytics ?? []), ...(dashboardData?.sim_purchase_orders ?? [])];
+  const standardPlans = dashboardData?.marketing_campaign_plan ?? [];
+  const simulatedPlans = dashboardData?.marketing_campaign_plan_sim ?? [];
+  const riskPlans = (dashboardData?.campaign_risk_analysis ?? []).map((r:any) => ({
+    ...r, sku: r.product_id, campaign_status: r.campaign_risk_level,
+    source_file: "campaign_risk_analysis"
+  }));
+  const allPlans = [...standardPlans, ...simulatedPlans, ...riskPlans];
+  const dedupedPlans = Array.from(new Map(allPlans.map((p:any) => [String(p.campaign_id), p])).values());
+  const campaigns: Campaign[] = dedupedPlans
     .map((p: any) => assessCampaign(p, inventoryRows, poRows, today)).filter(c => c.start && c.end);
   const historyRows = dashboardData?.promotion_performance ?? [];
   const [month, setMonth] = useState(() => new Date(2026, 11, 1));
