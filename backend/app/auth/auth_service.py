@@ -1,8 +1,8 @@
+
 from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import secrets
 import sqlite3
 from datetime import datetime, timedelta, timezone
@@ -57,79 +57,127 @@ class AuthService:
                     revoked_at TEXT NOT NULL
                 )
             """)
-            conn.execute("CREATE INDEX IF NOT EXISTS idx_revoked_expiry ON revoked_tokens(expires_at)")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_revoked_expiry ON revoked_tokens(expires_at)"
+            )
 
     @staticmethod
     def _hash_password(password: str, salt: bytes | None = None) -> tuple[str, str]:
         salt = salt or secrets.token_bytes(16)
-        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ITERATIONS)
+        digest = hashlib.pbkdf2_hmac(
+            "sha256",
+            password.encode("utf-8"),
+            salt,
+            PBKDF2_ITERATIONS,
+        )
         return digest.hex(), salt.hex()
 
     @staticmethod
     def _verify_password(password: str, expected_hash: str, salt_hex: str) -> bool:
-        actual, _ = AuthService._hash_password(password, bytes.fromhex(salt_hex))
+        actual, _ = AuthService._hash_password(
+            password,
+            bytes.fromhex(salt_hex),
+        )
         return hmac.compare_digest(actual, expected_hash)
 
-    
-def _bootstrap_admin(self):
-    email = (self.settings.auth_bootstrap_admin_email or "").strip().lower()
-    password_secret = self.settings.auth_bootstrap_admin_password
+    # FIX: Atomic admin bootstrap to prevent duplicate email insertion.
+    def _bootstrap_admin(self):
+        email = (
+            self.settings.auth_bootstrap_admin_email or ""
+        ).strip().lower()
 
-    if not email or not password_secret:
-        return
+        password_secret = self.settings.auth_bootstrap_admin_password
 
-    password = password_secret.get_secret_value()
+        if not email or not password_secret:
+            return
 
-    if len(password) < 12:
-        raise RuntimeError(
-            "AUTH_BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters."
-        )
+        password = password_secret.get_secret_value()
 
-    password_hash, salt = self._hash_password(password)
-    now = datetime.now(timezone.utc).isoformat()
-
-    with self._connect() as conn:
-        conn.execute("BEGIN IMMEDIATE")
-
-        conn.execute(
-            """
-            INSERT INTO users (
-                id, email, full_name, password_hash, password_salt,
-                role, is_active, created_at, updated_at
+        if len(password) < 12:
+            raise RuntimeError(
+                "AUTH_BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters."
             )
-            VALUES (?, ?, ?, ?, ?, 'ADMIN', 1, ?, ?)
-            ON CONFLICT(email) DO NOTHING
-            """,
-            (
-                str(uuid4()),
-                email,
-                self.settings.auth_bootstrap_admin_name,
-                password_hash,
-                salt,
-                now,
-                now,
-            ),
-        )
+
+        password_hash, salt = self._hash_password(password)
+        now = datetime.now(timezone.utc).isoformat()
+
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            conn.execute(
+                """
+                INSERT INTO users (
+                    id,
+                    email,
+                    full_name,
+                    password_hash,
+                    password_salt,
+                    role,
+                    is_active,
+                    created_at,
+                    updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'ADMIN', 1, ?, ?)
+                ON CONFLICT(email) DO NOTHING
+                """,
+                (
+                    str(uuid4()),
+                    email,
+                    self.settings.auth_bootstrap_admin_name,
+                    password_hash,
+                    salt,
+                    now,
+                    now,
+                ),
+            )
 
     def authenticate(self, email: str, password: str) -> dict[str, Any]:
         normalized = email.strip().lower()
+
         with self._connect() as conn:
-            user = conn.execute("SELECT * FROM users WHERE email = ?", (normalized,)).fetchone()
-        # Keep a similar code path for unknown users and wrong passwords.
-        if user is None or not self._verify_password(password, user["password_hash"], user["password_salt"]):
+            user = conn.execute(
+                "SELECT * FROM users WHERE email = ?",
+                (normalized,),
+            ).fetchone()
+
+        if user is None or not self._verify_password(
+            password,
+            user["password_hash"],
+            user["password_salt"],
+        ):
             raise AuthenticationError("Invalid email or password.")
+
         if not user["is_active"]:
-            raise AuthenticationError("This account is inactive. Contact your administrator.")
+            raise AuthenticationError(
+                "This account is inactive. Contact your administrator."
+            )
+
         now = datetime.now(timezone.utc)
-        expires = now + timedelta(minutes=self.settings.auth_token_expire_minutes)
+        expires = now + timedelta(
+            minutes=self.settings.auth_token_expire_minutes
+        )
+
         jti = secrets.token_urlsafe(24)
+
         claims = {
-            "sub": user["id"], "email": user["email"], "name": user["full_name"],
-            "role": user["role"], "jti": jti, "iat": now, "exp": expires,
+            "sub": user["id"],
+            "email": user["email"],
+            "name": user["full_name"],
+            "role": user["role"],
+            "jti": jti,
+            "iat": now,
+            "exp": expires,
         }
-        token = jwt.encode(claims, self.settings.auth_secret_key.get_secret_value(), algorithm=ALGORITHM)
+
+        token = jwt.encode(
+            claims,
+            self.settings.auth_secret_key.get_secret_value(),
+            algorithm=ALGORITHM,
+        )
+
         return {
-            "access_token": token, "token_type": "bearer",
+            "access_token": token,
+            "token_type": "bearer",
             "expires_at": expires.isoformat(),
             "user": self._public_user(user),
         }
@@ -137,8 +185,11 @@ def _bootstrap_admin(self):
     @staticmethod
     def _public_user(user) -> dict[str, Any]:
         return {
-            "id": user["id"], "email": user["email"], "full_name": user["full_name"],
-            "role": user["role"], "is_active": bool(user["is_active"]),
+            "id": user["id"],
+            "email": user["email"],
+            "full_name": user["full_name"],
+            "role": user["role"],
+            "is_active": bool(user["is_active"]),
         }
 
     def verify_token(self, token: str) -> dict[str, Any]:
@@ -147,18 +198,38 @@ def _bootstrap_admin(self):
                 token,
                 self.settings.auth_secret_key.get_secret_value(),
                 algorithms=[ALGORITHM],
-                options={"require_sub": True, "require_exp": True, "require_jti": True},
+                options={
+                    "require_sub": True,
+                    "require_exp": True,
+                    "require_jti": True,
+                },
             )
         except JWTError as exc:
-            raise AuthenticationError("Invalid or expired access token.") from exc
+            raise AuthenticationError(
+                "Invalid or expired access token."
+            ) from exc
+
         with self._connect() as conn:
-            revoked = conn.execute("SELECT jti FROM revoked_tokens WHERE jti = ?", (claims["jti"],)).fetchone()
-            user = conn.execute("SELECT * FROM users WHERE id = ?", (claims["sub"],)).fetchone()
+            revoked = conn.execute(
+                "SELECT jti FROM revoked_tokens WHERE jti = ?",
+                (claims["jti"],),
+            ).fetchone()
+
+            user = conn.execute(
+                "SELECT * FROM users WHERE id = ?",
+                (claims["sub"],),
+            ).fetchone()
+
         if revoked:
             raise AuthenticationError("This session has been logged out.")
+
         if user is None or not user["is_active"]:
             raise AuthenticationError("User account is unavailable.")
-        return self._public_user(user) | {"jti": claims["jti"], "expires_at": claims["exp"]}
+
+        return self._public_user(user) | {
+            "jti": claims["jti"],
+            "expires_at": claims["exp"],
+        }
 
     def logout(self, token: str):
         try:
@@ -166,15 +237,35 @@ def _bootstrap_admin(self):
                 token,
                 self.settings.auth_secret_key.get_secret_value(),
                 algorithms=[ALGORITHM],
-                options={"require_sub": True, "require_exp": True, "require_jti": True},
+                options={
+                    "require_sub": True,
+                    "require_exp": True,
+                    "require_jti": True,
+                },
             )
         except JWTError as exc:
-            raise AuthenticationError("Invalid or expired access token.") from exc
-        exp = datetime.fromtimestamp(int(claims["exp"]), tz=timezone.utc).isoformat()
+            raise AuthenticationError(
+                "Invalid or expired access token."
+            ) from exc
+
+        exp = datetime.fromtimestamp(
+            int(claims["exp"]),
+            tz=timezone.utc,
+        ).isoformat()
+
         now = datetime.now(timezone.utc).isoformat()
+
         with self._connect() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO revoked_tokens (jti,expires_at,revoked_at) VALUES (?,?,?)",
+                """
+                INSERT OR IGNORE INTO revoked_tokens
+                (jti, expires_at, revoked_at)
+                VALUES (?, ?, ?)
+                """,
                 (claims["jti"], exp, now),
             )
-            conn.execute("DELETE FROM revoked_tokens WHERE expires_at < ?", (now,))
+
+            conn.execute(
+                "DELETE FROM revoked_tokens WHERE expires_at < ?",
+                (now,),
+            )
