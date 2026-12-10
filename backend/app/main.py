@@ -23,13 +23,15 @@ app = FastAPI(
     description="Retail risk and decision-support API foundation.",
 )
 
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins,
-    allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["Content-Type", "Authorization"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
 )
+
 app.include_router(auth_router)
 app.include_router(notifications_router)
 # All business/data APIs require a valid bearer token. /health and auth login stay public.
