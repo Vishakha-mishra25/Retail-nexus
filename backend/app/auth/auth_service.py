@@ -70,26 +70,46 @@ class AuthService:
         actual, _ = AuthService._hash_password(password, bytes.fromhex(salt_hex))
         return hmac.compare_digest(actual, expected_hash)
 
-    def _bootstrap_admin(self):
-        email = (self.settings.auth_bootstrap_admin_email or "").strip().lower()
-        password_secret = self.settings.auth_bootstrap_admin_password
-        if not email or not password_secret:
-            return
-        password = password_secret.get_secret_value()
-        if len(password) < 12:
-            raise RuntimeError("AUTH_BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters.")
-        with self._connect() as conn:
-            exists = conn.execute("SELECT id FROM users WHERE email = ?", (email,)).fetchone()
-            if exists:
-                return
-            password_hash, salt = self._hash_password(password)
-            now = datetime.now(timezone.utc).isoformat()
-            conn.execute(
-                """INSERT INTO users
-                   (id,email,full_name,password_hash,password_salt,role,is_active,created_at,updated_at)
-                   VALUES (?,?,?,?,?,'ADMIN',1,?,?)""",
-                (str(uuid4()), email, self.settings.auth_bootstrap_admin_name, password_hash, salt, now, now),
+    
+def _bootstrap_admin(self):
+    email = (self.settings.auth_bootstrap_admin_email or "").strip().lower()
+    password_secret = self.settings.auth_bootstrap_admin_password
+
+    if not email or not password_secret:
+        return
+
+    password = password_secret.get_secret_value()
+
+    if len(password) < 12:
+        raise RuntimeError(
+            "AUTH_BOOTSTRAP_ADMIN_PASSWORD must contain at least 12 characters."
+        )
+
+    password_hash, salt = self._hash_password(password)
+    now = datetime.now(timezone.utc).isoformat()
+
+    with self._connect() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
+        conn.execute(
+            """
+            INSERT INTO users (
+                id, email, full_name, password_hash, password_salt,
+                role, is_active, created_at, updated_at
             )
+            VALUES (?, ?, ?, ?, ?, 'ADMIN', 1, ?, ?)
+            ON CONFLICT(email) DO NOTHING
+            """,
+            (
+                str(uuid4()),
+                email,
+                self.settings.auth_bootstrap_admin_name,
+                password_hash,
+                salt,
+                now,
+                now,
+            ),
+        )
 
     def authenticate(self, email: str, password: str) -> dict[str, Any]:
         normalized = email.strip().lower()
