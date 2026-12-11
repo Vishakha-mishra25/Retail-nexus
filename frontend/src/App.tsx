@@ -1,13 +1,14 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, Suspense, lazy, useEffect, useState } from "react";
 import "./styles.css";
-import PromotionPlanner from "./PromotionPlanner";
-import PromotionRiskCentre from "./PromotionRiskCentre";
-import AIInvestigation from "./AIInvestigation";
-import RecommendationSimulator from "./RecommendationSimulator";
-import CampaignCalendar from "./CampaignCalendar";
-import AgentWorkspace from "./AgentWorkspace";
-import CopilotPanel from "./CopilotPanel";
 import { formatCompactUSD } from "./currency";
+
+const PromotionPlanner = lazy(() => import("./PromotionPlanner"));
+const PromotionRiskCentre = lazy(() => import("./PromotionRiskCentre"));
+const AIInvestigation = lazy(() => import("./AIInvestigation"));
+const RecommendationSimulator = lazy(() => import("./RecommendationSimulator"));
+const CampaignCalendar = lazy(() => import("./CampaignCalendar"));
+const AgentWorkspace = lazy(() => import("./AgentWorkspace"));
+const CopilotPanel = lazy(() => import("./CopilotPanel"));
 
 type Risk = {
   id: string; sku: string; title: string; severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
@@ -195,15 +196,6 @@ useEffect(() => {
       const data: DashboardOverview = await response.json();
 
       setDashboardData(data);
-      console.log("RETAIL NEXUS DATABRICKS CONNECTED:", data);
-      console.log("SUMMARY:", data.summary);
-      console.log("SALES SAMPLE:", data.sales_performance?.[0]);
-      console.log("INVENTORY SAMPLE:", data.inventory_risks?.[0]);
-      console.log("PROMOTION SAMPLE:", data.promotion_performance?.[0]);
-      console.log("PRODUCT SAMPLE:", data.product_performance?.[0]);
-      console.log("PO SAMPLE:", data.purchase_order_analytics?.[0]);
-      console.log("STORE SAMPLE:", data.store_performance?.[0]);
-      console.log("FULL DASHBOARD JSON:", JSON.stringify(data, null, 2));
           } catch (error) {
       if (!controller.signal.aborted) {
         setDashboardError(
@@ -266,9 +258,29 @@ useEffect(() => {
   const campaignRecommendationRows: any[] = dashboardData?.campaign_recommendations ?? [];
   const campaignPlanRows: any[] = dashboardData?.marketing_campaign_plan_sim ?? [];
 
+  const skuStoreKey = (sku: unknown, store: unknown) =>
+    `${String(sku ?? "").trim().toLowerCase()}::${String(store ?? "").trim().toLowerCase()}`;
+
+  // Build lookup indexes once. The previous implementation scanned 15,000
+  // inventory rows for every campaign and 5,000 POs for every inventory row.
+  const inventoryBySkuStore = new Map<string, any>();
+  for (const row of simInventoryRows) {
+    inventoryBySkuStore.set(skuStoreKey(row.product_id, row.store_id), row);
+  }
+
+  const delayedPOUnitsBySkuStore = new Map<string, number>();
+  for (const po of simPORows) {
+    if (String(po.order_status ?? "").toUpperCase() !== "DELAYED") continue;
+    const key = skuStoreKey(po.product_id, po.store_id);
+    delayedPOUnitsBySkuStore.set(
+      key,
+      (delayedPOUnitsBySkuStore.get(key) ?? 0) + Number(po.outstanding_quantity ?? 0)
+    );
+  }
+
   const campaignRisks: Risk[] = campaignRiskRows.map((r:any) => {
     const sku=String(r.product_id??"—"), store=String(r.store_id??"—");
-    const inv=simInventoryRows.find((x:any)=>String(x.product_id??"").toLowerCase()===sku.toLowerCase() && String(x.store_id??"").toLowerCase()===store.toLowerCase())??{};
+    const inv=inventoryBySkuStore.get(skuStoreKey(sku, store)) ?? {};
     const rawSeverity=String(r.campaign_risk_level??"LOW").toUpperCase();
     const sev:Risk["severity"]=(["CRITICAL","HIGH","MEDIUM","LOW"].includes(rawSeverity)?rawSeverity:"LOW") as Risk["severity"];
     const factor=sev==="CRITICAL"?0.75:sev==="HIGH"?0.50:sev==="MEDIUM"?0.25:0.10;
@@ -277,8 +289,7 @@ useEffect(() => {
   });
   const inventoryRisks: Risk[] = simInventoryRows.map((r:any) => {
     const sku=String(r.product_id??"—"), store=String(r.store_id??"—");
-    const matching=simPORows.filter((po:any)=>String(po.product_id??"").toLowerCase()===sku.toLowerCase() && String(po.store_id??"").toLowerCase()===store.toLowerCase());
-    const overdue=matching.filter((po:any)=>String(po.order_status??"").toUpperCase()==="DELAYED").reduce((n:number,po:any)=>n+Number(po.outstanding_quantity??0),0);
+    const overdue=delayedPOUnitsBySkuStore.get(skuStoreKey(sku, store)) ?? 0;
     const stock=Number(r.stock_quantity??0), reorder=Number(r.reorder_level??0), coverage=Number(r.coverage_days??0), daily=Number(r.avg_daily_units_28d??0), price=Number(r.selling_price??0);
     const sev:Risk["severity"]=coverage<=3||(overdue>0&&stock<=reorder)?"CRITICAL":coverage<=7?"HIGH":coverage<=14||overdue>0?"MEDIUM":"LOW";
     const units=Math.max(Math.max(0,reorder-stock),Math.min(overdue,daily*30));
@@ -359,6 +370,7 @@ useEffect(() => {
       </header>
 
       <main className="content">
+        <Suspense fallback={<section className="panel empty-state">Loading workspace module…</section>}>
         {activeNav === "Promotion Planner" ? <PromotionPlanner onNavigate={go} dashboardData={dashboardData} authToken={authToken}/> : activeNav === "Promotion Risk Centre" ? <PromotionRiskCentre query={query} onNavigate={go} dashboardData={dashboardData} onSelectRisk={selectInvestigationRisk}/> : activeNav === "AI Investigations" ? <AIInvestigation onNavigate={go} onSimulate={(payload) => { setSimulatorRecommendation(payload); try { sessionStorage.setItem("rn_simulator_recommendation", JSON.stringify(payload)); } catch { /* best effort */ } go("Recommendation Simulator"); }} risk={investigationRisk} authToken={authToken}/> : activeNav === "Recommendation Simulator" ? <RecommendationSimulator onNavigate={go} dashboardData={dashboardData} selectedSku={investigationRisk?.sku} riskContext={investigationRisk} recommendation={simulatorRecommendation} authToken={authToken}/> : activeNav === "Campaign Calendar" ? <CampaignCalendar onNavigate={go} dashboardData={dashboardData}/> : activeNav === "Agent Control Room" ? <AgentWorkspace/> : activeNav !== "Executive Command Centre" ? <section className="module-placeholder">
           <span className="eyebrow">RETAIL NEXUS AI · WORKSPACE</span><h1>{activeNav}</h1>
           <p>This module will be implemented next, using the same approved Stitch design system.</p>
@@ -483,8 +495,9 @@ useEffect(() => {
           </section>
           <footer className="footer"><span>RETAIL NEXUS AI</span><span>{dashboardError || "Live Demo Gold analytics · Recommendations are simulated, not executed."}</span></footer>
         </>}
+        </Suspense>
       </main>
     </div>
-    <CopilotPanel open={copilotOpen} onClose={() => setCopilotOpen(false)} onOpen={() => setCopilotOpen(true)} />
+    {copilotOpen && <Suspense fallback={null}><CopilotPanel open={copilotOpen} onClose={() => setCopilotOpen(false)} onOpen={() => setCopilotOpen(true)} /></Suspense>}
   </div>;
 }

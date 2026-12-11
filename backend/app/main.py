@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi import Depends
 from backend.app.api.dashboard import router as dashboard_router
 from backend.app.core.config import get_settings
@@ -23,6 +24,11 @@ app = FastAPI(
     description="Retail risk and decision-support API foundation.",
 )
 
+
+app.add_middleware(
+    GZipMiddleware,
+    minimum_size=1000,
+)
 
 app.add_middleware(
     CORSMiddleware,
