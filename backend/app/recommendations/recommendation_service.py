@@ -21,9 +21,9 @@ class RecommendationService:
         return str(value) if value is not None else default
 
     def get_recommendations(self) -> dict[str, Any]:
-        inventory = self.repository.get_table_preview("gold", "inventory_risk", 100)
-        purchase_orders = self.repository.get_table_preview("gold", "purchase_order_analytics", 100)
-        promotions = self.repository.get_table_preview("gold", "promotion_performance", 100)
+        inventory = self.repository.get_table_preview("demo_gold", "inventory_risk", 100)
+        purchase_orders = self.repository.get_table_preview("demo_gold", "purchase_order_analytics", 100)
+        promotions = self.repository.get_table_preview("demo_gold", "promotion_performance", 100)
         items: list[dict[str, Any]] = []
 
         for row in inventory:

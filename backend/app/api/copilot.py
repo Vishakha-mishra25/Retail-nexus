@@ -1,7 +1,9 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 from typing import Any
+import logging
 
+logger = logging.getLogger(__name__)
 from backend.app.copilot.copilot_service import CopilotService
 
 router = APIRouter(prefix="/api/v1/copilot", tags=["copilot"])
@@ -28,9 +30,11 @@ def ask_copilot(payload: CopilotQuestion):
             context=payload.context,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc     
     except Exception as exc:
-        raise HTTPException(
-            status_code=503,
-            detail="Retail Nexus Copilot could not retrieve the required business context.",
-        ) from exc
+     logger.exception("Retail Nexus Copilot request failed")
+
+    raise HTTPException(
+        status_code=503,
+        detail="Retail Nexus Copilot could not retrieve the required business context.",
+    ) from exc
