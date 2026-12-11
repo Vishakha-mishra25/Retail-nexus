@@ -310,3 +310,17 @@
 .promotion-planner-v2 .planner-warning-list>div{padding:7px 0;border-top:1px solid #f3e8ce}
 .promotion-planner-v2 .planner-warning-list strong{font-size:11px;color:#80540a}
 .promotion-planner-v2 .planner-warning-list p{font-size:11px;color:#786b52;line-height:1.5;margin:3px 0 0}
+
+
+/* Campaign Calendar: clearly outline the current date without filling the cell. */
+.calendar-day.today {
+  position: relative;
+  border: 2px solid #15945a !important;
+  border-radius: 9px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px rgba(21, 148, 90, 0.10);
+}
+.calendar-day.today > strong {
+  color: #087443;
+  font-weight: 800;
+}
