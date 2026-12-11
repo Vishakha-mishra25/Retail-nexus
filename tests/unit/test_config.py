@@ -49,13 +49,24 @@ def test_mock_llm_can_be_enabled():
     assert settings.llm_configured is True
 
 
-def test_openai_requires_model_and_api_key():
+def test_bedrock_requires_enabled_provider_and_model():
     settings = Settings(
         _env_file=None,
         llm_enabled=True,
-        llm_provider="openai",
-        llm_model="",
-        llm_api_key=None,
+        llm_provider="bedrock",
+        bedrock_model_id="us.anthropic.claude-sonnet-4-6",
+        aws_region="us-east-1",
+    )
+
+    assert settings.bedrock_configured is True
+    assert settings.llm_configured is True
+
+
+def test_bedrock_is_not_configured_when_disabled():
+    settings = Settings(
+        _env_file=None,
+        llm_enabled=False,
+        llm_provider="bedrock",
     )
 
     assert settings.llm_configured is False

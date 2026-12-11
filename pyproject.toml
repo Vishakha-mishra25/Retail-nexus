@@ -15,7 +15,6 @@ dependencies = [
   "databricks-sql-connector[pyarrow]>=3.7,<5.0",
   "pandas>=2.2,<4.0",
   "numpy>=1.26,<3.0",
-  "openai>=1.66,<3.0",
   "boto3>=1.40.0",
   "botocore>=1.40.0",
   "python-jose[cryptography]>=3.3.0",

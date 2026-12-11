@@ -39,14 +39,10 @@ def test_mock_provider_generates_response():
     assert "not by a real language model" in response.content
 
 
-def test_unimplemented_provider_fails_clearly():
-    settings = Settings(
-        _env_file=None,
-        llm_enabled=True,
-        llm_provider="anthropic",
-        llm_model="test-model",
-        llm_api_key="test-key",
-    )
-
-    with pytest.raises(NotImplementedError, match="anthropic"):
-        LLMGateway(settings=settings)
+def test_only_mock_and_bedrock_providers_are_supported():
+    with pytest.raises(ValueError):
+        Settings(
+            _env_file=None,
+            llm_enabled=True,
+            llm_provider="unsupported_provider",
+        )

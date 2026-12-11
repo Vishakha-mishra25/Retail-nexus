@@ -10,6 +10,7 @@ This starter provides a FastAPI backend, React/TypeScript frontend, local automa
 - Node.js LTS (includes npm)
 - VS Code
 - Approved access to AWS Databricks and a SQL Warehouse
+- Amazon Bedrock access to the configured Claude model
 
 ## Backend setup (PowerShell, from repository root)
 ```powershell
@@ -18,6 +19,7 @@ py -3.11 -m venv .venv
 python -m pip install --upgrade pip
 pip install -e ".[dev]"
 Copy-Item .env.example .env
+# Add the Bedrock settings from backend/.env.bedrock.example to .env
 pytest
 uvicorn backend.app.main:app --reload
 ```
@@ -38,6 +40,17 @@ npm install
 npm run dev
 ```
 Open the URL printed by Vite, usually `http://localhost:5173`.
+
+## Amazon Bedrock / Claude configuration
+
+The application uses Amazon Bedrock as its only hosted LLM provider. Configure:
+- `LLM_ENABLED=true`
+- `LLM_PROVIDER=bedrock`
+- `AWS_REGION=us-east-1`
+- `BEDROCK_MODEL_ID=us.anthropic.claude-sonnet-4-6`
+- AWS credentials through the standard boto3 credential chain or an approved IAM role.
+
+The AWS principal needs `bedrock:InvokeModel` permission and access to the selected Claude inference profile. See `backend/BEDROCK_SETUP.md`.
 
 ## Databricks configuration
 Edit `.env` locally only after confirming approved credentials and connection details:

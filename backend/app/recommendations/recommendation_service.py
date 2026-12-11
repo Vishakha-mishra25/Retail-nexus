@@ -38,11 +38,12 @@ class RecommendationService:
                 "category": "INVENTORY", "priority": priority,
                 "title": f"Review stock position for {product}",
                 "product_id": self._s(row, "product_id"), "store_id": self._s(row, "store_id"),
+                "shortage_quantity": shortage,
                 "root_cause": f"Inventory risk level: {risk or 'UNSPECIFIED'}; shortage quantity: {shortage:,.0f}.",
                 "business_risk": "Potential lost sales if available stock cannot meet store demand.",
                 "recommended_action": "Review replenishment and confirm incoming purchase orders before changing campaign commitments.",
                 "evidence": [f"Stock: {self._n(row, 'stock_quantity'):,.0f}", f"Incoming: {self._n(row, 'incoming_quantity'):,.0f}", f"Shortage: {shortage:,.0f}", f"Coverage: {self._n(row, 'stock_coverage_percent'):.1f}%"],
-                "requires_human_approval": True, "source_table": "gold.inventory_risk",
+                "requires_human_approval": True, "source_table": "demo_gold.inventory_risk",
             })
 
         for row in purchase_orders:
@@ -60,7 +61,7 @@ class RecommendationService:
                 "business_risk": "Late replenishment may increase stockout exposure.",
                 "recommended_action": "Confirm supplier commitment and revised delivery date; assess alternate replenishment.",
                 "evidence": [f"Supplier: {self._s(row, 'supplier_name', self._s(row, 'supplier_id'))}", f"PO status: {self._s(row, 'po_status')}", f"Delay: {delay:,.0f} days", f"Expected delivery: {self._s(row, 'expected_delivery_date', 'Not available')}", f"Order value: {self._n(row, 'order_value'):,.2f}"],
-                "requires_human_approval": True, "source_table": "gold.purchase_order_analytics",
+                "requires_human_approval": True, "source_table": "demo_gold.purchase_order_analytics",
             })
 
         for row in promotions:
@@ -79,13 +80,13 @@ class RecommendationService:
                 "business_risk": "Campaign performance or fulfilment may be below plan.",
                 "recommended_action": "Review campaign scope, discount depth and stock readiness before extending the promotion.",
                 "evidence": [f"Expected demand: {self._n(row, 'expected_demand'):,.0f}", f"Actual units sold: {self._n(row, 'actual_units_sold'):,.0f}", f"Demand achievement: {achievement:.1f}%", f"Average stock coverage: {self._n(row, 'avg_stock_coverage_percent'):.1f}%"],
-                "requires_human_approval": True, "source_table": "gold.promotion_performance",
+                "requires_human_approval": True, "source_table": "demo_gold.promotion_performance",
             })
 
         order = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3}
         items.sort(key=lambda x: order.get(x["priority"], 4))
         return {
-            "data_environment": "DATABRICKS_GOLD", "recommendation_count": len(items),
+            "data_environment": "DATABRICKS_DEMO_GOLD", "recommendation_count": len(items),
             "critical_count": sum(x["priority"] == "CRITICAL" for x in items),
             "high_count": sum(x["priority"] == "HIGH" for x in items),
             "human_approval_required": True, "recommendations": items,

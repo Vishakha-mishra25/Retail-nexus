@@ -29,21 +29,10 @@ class Settings(BaseSettings):
     auth_bootstrap_admin_password: SecretStr | None = None
     auth_bootstrap_admin_name: str = "Retail Nexus Administrator"
 
-    # Generic LLM settings (kept for backwards compatibility).
+    # LLM settings: Amazon Bedrock with Claude is the production provider.
     llm_enabled: bool = False
-    llm_provider: Literal["mock", "openai", "anthropic", "azure_openai", "bedrock"] = "mock"
-    llm_model: str | None = None
-    llm_api_key: SecretStr | None = None
-    llm_base_url: str | None = None
-
-    # Azure OpenAI settings. Environment names are case-insensitive.
-    enable_azure_openai: bool = False
-    azure_openai_endpoint: str | None = None
-    azure_openai_api_key: SecretStr | None = None
-    azure_openai_api_version: str = "2024-10-21"
-    azure_openai_deployment: str | None = None
-
-    llm_timeout_seconds: int = Field(default=60, gt=0)
+    llm_provider: Literal["mock", "bedrock"] = "mock"
+    llm_timeout_seconds: int = Field(default=90, gt=0)
     llm_max_retries: int = Field(default=2, ge=0, le=5)
     llm_max_output_tokens: int = Field(default=6000, gt=0)
 
@@ -61,25 +50,14 @@ class Settings(BaseSettings):
         return bool(self.llm_enabled and self.llm_provider == "bedrock" and self.bedrock_model_id and self.aws_region)
 
     @property
-    def azure_openai_configured(self) -> bool:
-        return bool(
-            self.enable_azure_openai
-            and self.azure_openai_endpoint
-            and self.azure_openai_api_key
-            and self.azure_openai_deployment
-        )
-
-    @property
     def llm_configured(self) -> bool:
-        if self.azure_openai_configured:
-            return True
         if not self.llm_enabled:
             return False
         if self.llm_provider == "mock":
             return True
         if self.llm_provider == "bedrock":
             return self.bedrock_configured
-        return bool(self.llm_model and self.llm_api_key)
+        return False
 
     model_config = SettingsConfigDict(
         env_file=".env",
