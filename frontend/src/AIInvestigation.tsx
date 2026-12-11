@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { readWorkspaceCache } from "./workspaceDataCache";
 import { formatUSD } from "./currency";
 
 type Props = { onNavigate: (label: string) => void; onSimulate: (recommendation: any) => void; risk?: any; authToken: string | null };
@@ -45,13 +46,27 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       }
       setAgentLoading(true);setAgentError("");
       try{
-        const params=new URLSearchParams({limit:"100",sku});
-        const response=await fetch(`${API_BASE}/api/v1/agents/analyze?${params.toString()}`,{
-          headers:{Authorization:`Bearer ${authToken}`}
-        });
-        if(!response.ok)throw new Error(`Agent analysis API returned ${response.status}`);
-        const data=await response.json();
-        const rows=(data?.agents??[]).flatMap((a:any)=>(a.findings??[]).map((f:any)=>({...f,agent_name:a.agent_name})));
+        const cached = readWorkspaceCache<any>("agents");
+        let data = cached;
+        if (!data) {
+          const params=new URLSearchParams({limit:"100",sku});
+          const response=await fetch(`${API_BASE}/api/v1/agents/analyze?${params.toString()}`,{
+            headers:{Authorization:`Bearer ${authToken}`}
+          });
+          if(!response.ok)throw new Error(`Agent analysis API returned ${response.status}`);
+          data=await response.json();
+        }
+        let rows=(data?.agents??[]).flatMap((a:any)=>(a.findings??[]).map((f:any)=>({...f,agent_name:a.agent_name})))
+          .filter((f:any)=>String(f.product_id??f.sku??f.evidence?.product_id??f.evidence?.sku??"").toLowerCase()===sku.toLowerCase());
+        if (cached && rows.length === 0) {
+          const params=new URLSearchParams({limit:"100",sku});
+          const response=await fetch(`${API_BASE}/api/v1/agents/analyze?${params.toString()}`,{
+            headers:{Authorization:`Bearer ${authToken}`}
+          });
+          if(!response.ok)throw new Error(`Agent analysis API returned ${response.status}`);
+          const filteredData=await response.json();
+          rows=(filteredData?.agents??[]).flatMap((a:any)=>(a.findings??[]).map((f:any)=>({...f,agent_name:a.agent_name})));
+        }
         if(!cancelled){setFindings(rows);setAgentRun(true);}
       }catch(e){if(!cancelled){setFindings([]);setAgentError(e instanceof Error?e.message:"Unable to load agent findings");}}
       finally{if(!cancelled)setAgentLoading(false);}

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import type { DashboardOverview } from "./App";
 import { formatUSD } from "./currency";
+import { readWorkspaceCache, writeWorkspaceCache } from "./workspaceDataCache";
 
 type Props = {
   onNavigate: (page: string) => void;
@@ -55,6 +56,15 @@ export default function PromotionPlanner({ onNavigate, dashboardData, authToken 
   useEffect(() => {
     const controller = new AbortController();
     async function loadOptions() {
+      const cached = readWorkspaceCache<{ products?: ProductOption[]; stores?: StoreOption[] }>("promotion-options");
+      if (cached) {
+        setProducts(cached.products ?? []);
+        setStores(cached.stores ?? []);
+        if (cached.products?.length) setSku((current: string) => current || cached.products![0].sku);
+        if (cached.stores?.length) setStoreId((current: string) => current || cached.stores![0].store_id);
+        setLoadingOptions(false);
+        return;
+      }
       setLoadingOptions(true); setError("");
       try {
         const response = await fetch(`${API_BASE}/api/v1/promotion-planner/options`, {
@@ -63,6 +73,7 @@ export default function PromotionPlanner({ onNavigate, dashboardData, authToken 
         const body = await response.json();
         if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not load promotion options.");
         setProducts(body.products ?? []); setStores(body.stores ?? []);
+        writeWorkspaceCache("promotion-options", body);
         if (body.products?.length) setSku((current: string) => current || body.products[0].sku);
         if (body.stores?.length) setStoreId((current: string) => current || body.stores[0].store_id);
       } catch (e) {

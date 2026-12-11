@@ -12,12 +12,12 @@ class DashboardService:
     _cache_lock = Lock()
     _cached_payload: dict[str, Any] | None = None
     _cached_at = 0.0
-    _cache_ttl_seconds = 60
+    _cache_ttl_seconds = 2 * 60 * 60
 
     def __init__(self, repository: CatalogRepository | None = None):
         self.repository = repository or CatalogRepository()
 
-    def get_overview(self) -> dict[str, Any]:
+    def get_overview(self, force_refresh: bool = False) -> dict[str, Any]:
         # Avoid repeating the same expensive warehouse reads on every page refresh.
         with self._cache_lock:
             if (

@@ -2,7 +2,7 @@ import logging
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
 from backend.app.services.dashboard_service import DashboardService
 
@@ -15,10 +15,10 @@ router = APIRouter(
 
 
 @router.get("/overview")
-def get_dashboard_overview():
+def get_dashboard_overview(refresh: bool = Query(default=False)):
     try:
         service = DashboardService()
-        return service.get_overview()
+        return service.get_overview(force_refresh=refresh)
 
     except Exception as exc:
         logger.exception("Dashboard overview retrieval failed")

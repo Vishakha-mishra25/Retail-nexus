@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import "./agent-control-room.css";
 import { formatUSD } from "./currency";
+import { readWorkspaceCache, writeWorkspaceCache } from "./workspaceDataCache";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
@@ -67,7 +68,17 @@ export default function AgentWorkspace() {
   const [threadQuestion, setThreadQuestion] = useState("");
   const [threadTarget, setThreadTarget] = useState("All Agents");
 
-  const loadWorkspace = useCallback(async () => {
+  const loadWorkspace = useCallback(async (forceRefresh = false) => {
+    const cachedAgents = !forceRefresh ? readWorkspaceCache<AgentResult>("agents") : null;
+    const cachedRecommendations = !forceRefresh ? readWorkspaceCache<{ recommendations?: Recommendation[] }>("recommendations") : null;
+    const cachedApprovals = !forceRefresh ? readWorkspaceCache<Approval[]>("approvals") : null;
+    if (cachedAgents) {
+      setAgentData(cachedAgents);
+      setRecommendations(cachedRecommendations?.recommendations ?? []);
+      setApprovals(cachedApprovals ?? []);
+      setLoading(false);
+      return;
+    }
     setLoading(true); setError("");
     try {
       const [a, r, p] = await Promise.all([
@@ -84,6 +95,9 @@ export default function AgentWorkspace() {
       setAgentData(ad);
       setRecommendations(Array.isArray(rd.recommendations) ? rd.recommendations : []);
       setApprovals(Array.isArray(pd) ? pd : []);
+      writeWorkspaceCache("agents", ad);
+      writeWorkspaceCache("recommendations", rd);
+      writeWorkspaceCache("approvals", pd);
       if (!r.ok || !p.ok) {
         setError([
           !r.ok ? `Recommendations API returned ${r.status}` : "",
@@ -117,7 +131,7 @@ export default function AgentWorkspace() {
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? "Unable to request approval");
       setNotice(`Approval request submitted for ${finding.decision_id}.`);
-      await loadWorkspace();
+      await loadWorkspace(true);
     } catch (e) { setError(e instanceof Error ? e.message : "Approval request failed"); }
     finally { setBusy(false); }
   };
@@ -132,7 +146,7 @@ export default function AgentWorkspace() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.detail ?? "Unable to submit review");
-      setNotice(`${id} marked ${status}.`); setComment(""); await loadWorkspace();
+      setNotice(`${id} marked ${status}.`); setComment(""); await loadWorkspace(true);
     } catch (e) { setError(e instanceof Error ? e.message : "Review failed"); }
     finally { setBusy(false); }
   };

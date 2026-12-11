@@ -176,13 +176,13 @@ useEffect(() => {
 
   const controller = new AbortController();
 
-  const loadDashboard = async () => {
+  const loadDashboard = async (forceRefresh = true) => {
     setDashboardLoading(true);
     setDashboardError("");
 
     try {
       const response = await fetch(
-        `${API_BASE}/api/v1/dashboard/overview`,
+        `${API_BASE}/api/v1/dashboard/overview?refresh=${forceRefresh ? "true" : "false"}`,
         {
           signal: controller.signal,
           headers: { Authorization: `Bearer ${authToken}` },
@@ -196,6 +196,30 @@ useEffect(() => {
       const data: DashboardOverview = await response.json();
 
       setDashboardData(data);
+
+      // Warm the smaller page-specific datasets immediately after login so
+      // opening Agent Control Room or Promotion Planner does not start a cold load.
+      const authHeaders = { Authorization: `Bearer ${authToken}` };
+      const preload = async (key: string, url: string) => {
+        try {
+          const cached = sessionStorage.getItem(`rn_workspace_cache:${key}`);
+          if (!forceRefresh && cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed?.savedAt && Date.now() - parsed.savedAt < 2 * 60 * 60 * 1000) return;
+          }
+          const result = await fetch(`${API_BASE}${url}`, { headers: authHeaders });
+          if (result.ok) {
+            const payload = await result.json();
+            sessionStorage.setItem(`rn_workspace_cache:${key}`, JSON.stringify({ savedAt: Date.now(), data: payload }));
+          }
+        } catch { /* Preloading is best-effort; the page can still retry if needed. */ }
+      };
+      await Promise.all([
+        preload("agents", "/api/v1/agents/analyze?limit=100"),
+        preload("recommendations", "/api/v1/recommendations"),
+        preload("approvals", "/api/v1/approvals?limit=100"),
+        preload("promotion-options", "/api/v1/promotion-planner/options"),
+      ]);
           } catch (error) {
       if (!controller.signal.aborted) {
         setDashboardError(
@@ -208,12 +232,13 @@ useEffect(() => {
   };
 
   loadDashboard();
-  const refreshId = window.setInterval(loadDashboard, 5 * 60 * 1000);
-  window.addEventListener("retail-nexus-dashboard-refresh", loadDashboard);
+  const refreshId = window.setInterval(() => { void loadDashboard(false); }, 2 * 60 * 60 * 1000);
+  const handleDashboardRefresh = () => { void loadDashboard(true); };
+  window.addEventListener("retail-nexus-dashboard-refresh", handleDashboardRefresh);
 
   return () => {
     window.clearInterval(refreshId);
-    window.removeEventListener("retail-nexus-dashboard-refresh", loadDashboard);
+    window.removeEventListener("retail-nexus-dashboard-refresh", handleDashboardRefresh);
     controller.abort();
   };
 }, [authToken]);
@@ -245,6 +270,9 @@ useEffect(() => {
     } catch { /* Clear the local session even if the API is unreachable. */ }
     sessionStorage.removeItem("rn_access_token");
     sessionStorage.removeItem("rn_user");
+    for (const key of Object.keys(sessionStorage)) {
+      if (key.startsWith("rn_workspace_cache:")) sessionStorage.removeItem(key);
+    }
     setAuthToken(null); setAuthUser(null); setProfileOpen(false);
     setCopilotOpen(false); setActiveNav("Executive Command Centre");
     sessionStorage.removeItem("rn_simulator_recommendation"); setSimulatorRecommendation(null);
