@@ -47,29 +47,65 @@ function Icon({ children }: { children: React.ReactNode }) {
   return <span className="icon" aria-hidden="true">{children}</span>;
 }
 
-function Metric({ label, value, note, icon, tone = "teal", tag }: {
-  label: string; value: string; note: string; icon: string; tone?: string; tag?: string;
+function KpiEvidenceTable({ title, rows, columns }: { title: string; rows: Record<string, any>[]; columns: string[] }) {
+  const available = columns.filter(column => rows?.some(row => row?.[column] !== undefined && row?.[column] !== null));
+  return <div className="kpi-detail-table"><h3>{title}</h3>{!rows?.length || !available.length ? <div className="empty-state">No supporting detail rows are available in the current dashboard response.</div> :
+    <div className="kpi-detail-scroll"><table><thead><tr>{available.map(c=><th key={c}>{c.replaceAll("_"," ")}</th>)}</tr></thead><tbody>{rows.slice(0,100).map((row,i)=><tr key={row.campaign_id??row.po_line_id??row.po_id??row.product_id??i}>{available.map(c=><td key={c}>{row[c] === null || row[c] === undefined ? "—" : String(row[c])}</td>)}</tr>)}</tbody></table></div>}
+  </div>;
+}
+
+function Metric({ label, value, note, icon, tone = "teal", tag, onDoubleClick }: {
+  label: string; value: string; note: string; icon: string; tone?: string; tag?: string; onDoubleClick?: () => void;
 }) {
-  return <article className="metric-card">
+  return <article className="metric-card metric-card-interactive" title="Double-click to see what this KPI means and its supporting records" onDoubleClick={onDoubleClick} onKeyDown={e => { if (e.key === "Enter") onDoubleClick?.(); }} tabIndex={0} role="button" aria-label={`${label}. Double-click for details.`}>
     <div className="metric-top"><span>{label}</span><span className={`metric-icon ${tone}`}>{icon}</span></div>
     <div className="metric-bottom"><strong>{value}</strong>{tag && <em>{tag}</em>}</div>
-    <div className="metric-note">{note}</div>
+    <div className="metric-note">{note} · Double-click for details</div>
   </article>;
 }
 
 function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
-  const data = [...(rows || [])].filter(r => Number.isFinite(Number(r.total_revenue))).sort((a,b) => String(a.sale_date ?? "").localeCompare(String(b.sale_date ?? ""))).slice(-7);
-  if (!data.length) return <div className="empty-state">Sales performance data is not available.</div>;
-  const max = Math.max(...data.map(r => Number(r.total_revenue)||0), 1);
-  const pts = data.map((r,i) => ({x:75+i*(600/Math.max(data.length-1,1)), revenue:(Number(r.total_revenue)||0)/1000, profit:(Number(r.gross_profit)||0)/1000}));
-  const y = (v:number) => 225-(v/max)*175;
-  const path = pts.map((p,i)=>`${i===0?"M":"L"} ${p.x} ${y(p.profit)}`).join(" ");
-  return <div className="chart-wrap"><div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross Profit</span></div>
-    <svg viewBox="0 0 720 270" role="img" aria-label="Revenue and gross profit trend from Databricks Demo Gold">
-      {[45,90,135,180,225].map((yy,i)=><g key={yy}><line x1="65" y1={yy} x2="690" y2={yy} className="grid-line"/><text x="54" y={yy+4} textAnchor="end" className="axis-label">{formatCompactCurrency(max*(1-i/4))}</text></g>)}
-      {pts.map((p,i)=><g key={i}><rect x={p.x-12} y={y(p.revenue)} width="24" height={225-y(p.revenue)} rx="4" className="bar"/><text x={p.x} y="249" textAnchor="middle" className="axis-label">{String(data[i].sale_date??"").slice(5)}</text></g>)}
-      <path d={path} className="profit-line"/>{pts.map(p=><circle key={p.x} cx={p.x} cy={y(p.profit)} r="4.5" className="profit-point"/>)}
-    </svg></div>;
+  const grouped = new Map<string, { revenue: number; profit: number }>();
+  for (const row of rows || []) {
+    const date = String(row.sale_date ?? row.date ?? row.period_start ?? row.week_start ?? row.period ?? "");
+    if (!date) continue;
+    const current = grouped.get(date) ?? { revenue: 0, profit: 0 };
+    current.revenue += Number(row.total_revenue ?? row.revenue ?? 0) || 0;
+    current.profit += Number(row.gross_profit ?? 0) || 0;
+    grouped.set(date, current);
+  }
+  const data = [...grouped.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .slice(-10)
+    .map(([date, values]) => ({ date, ...values }));
+
+  if (!data.length) return <div className="empty-state">Sales trend is not available for the selected period.</div>;
+
+  const maxValue = Math.max(...data.flatMap(d => [d.revenue, d.profit]), 1);
+  const left = 76, right = 690, top = 42, bottom = 220;
+  const xFor = (index: number) => data.length === 1 ? (left + right) / 2 : left + index * ((right - left) / (data.length - 1));
+  const yFor = (value: number) => bottom - (Math.max(0, value) / maxValue) * (bottom - top);
+  const points = data.map((d, i) => ({ ...d, x: xFor(i), revenueY: yFor(d.revenue), profitY: yFor(d.profit) }));
+  const profitPath = points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.profitY}`).join(" ");
+
+  return <div className="chart-wrap">
+    <div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross profit</span></div>
+    <svg viewBox="0 0 720 270" role="img" aria-label="Revenue and gross profit by sales period">
+      {[0, 0.25, 0.5, 0.75, 1].map((fraction, i) => {
+        const yy = bottom - fraction * (bottom - top);
+        return <g key={i}>
+          <line x1="65" y1={yy} x2="690" y2={yy} className="grid-line"/>
+          <text x="54" y={yy + 4} textAnchor="end" className="axis-label">{formatCompactCurrency(maxValue * fraction)}</text>
+        </g>;
+      })}
+      {points.map((p, i) => <g key={p.date}>
+        <rect x={p.x - 12} y={p.revenueY} width="24" height={Math.max(1, bottom - p.revenueY)} rx="4" className="bar"/>
+        <text x={p.x} y="249" textAnchor="middle" className="axis-label">{p.date.slice(5, 10)}</text>
+      </g>)}
+      <path d={profitPath} className="profit-line"/>
+      {points.map(p => <circle key={`profit-${p.date}`} cx={p.x} cy={p.profitY} r="4.5" className="profit-point"/> )}
+    </svg>
+  </div>;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
@@ -166,6 +202,7 @@ export default function App() {
     try { return JSON.parse(sessionStorage.getItem("rn_simulator_recommendation") || "null"); } catch { return null; }
   });
   const [notice, setNotice] = useState("");
+  const [activeKpi, setActiveKpi] = useState<string | null>(null);
 
   const [dashboardData, setDashboardData] = useState<DashboardOverview | null>(null);
 const [dashboardLoading, setDashboardLoading] = useState(false);
@@ -285,6 +322,23 @@ useEffect(() => {
   const campaignRiskRows: any[] = dashboardData?.campaign_risk_analysis ?? [];
   const campaignRecommendationRows: any[] = dashboardData?.campaign_recommendations ?? [];
   const campaignPlanRows: any[] = dashboardData?.marketing_campaign_plan_sim ?? [];
+  const originalCampaignRows: any[] = dashboardData?.marketing_campaign_plan ?? [];
+  const campaignPortfolioRows: any[] = (() => {
+    const byId = new Map<string, any>();
+    for (const row of [...originalCampaignRows, ...campaignPlanRows]) {
+      const id = String(row.campaign_id ?? "").trim();
+      if (id) byId.set(id, { ...(byId.get(id) ?? {}), ...row });
+    }
+    return [...byId.values()];
+  })();
+
+  const campaignStatusCounts = campaignPortfolioRows.reduce((counts: Record<string, number>, row: any) => {
+    const status = String(row.campaign_status ?? row.status ?? "PLANNED").toUpperCase();
+    const normalized = status === "COMPLETED" ? "COMPLETED" :
+      status === "IN_PROGRESS" || status === "ACTIVE" ? "IN_PROGRESS" : "PLANNED";
+    counts[normalized] = (counts[normalized] ?? 0) + 1;
+    return counts;
+  }, { COMPLETED: 0, IN_PROGRESS: 0, PLANNED: 0 });
 
   const skuStoreKey = (sku: unknown, store: unknown) =>
     `${String(sku ?? "").trim().toLowerCase()}::${String(store ?? "").trim().toLowerCase()}`;
@@ -326,7 +380,23 @@ useEffect(() => {
   const liveRisks: Risk[] = [...campaignRisks,...inventoryRisks]
     .sort((a,b)=>["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(a.severity)-["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(b.severity));
   const filteredRisks = liveRisks.filter(r => (severity==="ALL" || r.severity===severity) && `${r.id} ${r.sku} ${r.title} ${r.campaign}`.toLowerCase().includes(query.toLowerCase()));
-  const severityCounts = ["CRITICAL","HIGH","MEDIUM","LOW"].map(level=>({level,count:liveRisks.filter(r=>r.severity===level).length,exposure:liveRisks.filter(r=>r.severity===level).reduce((sum,r)=>sum+r.exposure,0)}));
+  const filteredCampaignRisks = campaignRisks.filter(r =>
+    (severity === "ALL" || r.severity === severity) &&
+    `${r.id} ${r.sku} ${r.title} ${r.campaign}`.toLowerCase().includes(query.toLowerCase())
+  );
+  const severityCounts = ["CRITICAL","HIGH","MEDIUM","LOW"].map(level=>({
+    level,
+    count:campaignRisks.filter(r=>r.severity===level).length,
+    exposure:campaignRisks.filter(r=>r.severity===level).reduce((sum,r)=>sum+r.exposure,0)
+  }));
+  const campaignsRequiringAttention = campaignRisks.filter(r => r.severity === "CRITICAL" || r.severity === "HIGH" || r.severity === "MEDIUM").length;
+  const delayedPOLines = simPORows.filter((po:any) =>
+    String(po.order_status ?? "").toUpperCase() === "DELAYED" && Number(po.outstanding_quantity ?? 0) > 0
+  ).length;
+  const priorityCampaignRisks = [...campaignRisks]
+    .filter(r => r.severity !== "LOW")
+    .sort((a,b) => b.exposure - a.exposure)
+    .slice(0,4);
 
   if (!authToken || !authUser) return <LoginScreen onLogin={handleLogin} />;
 
@@ -372,7 +442,7 @@ useEffect(() => {
         </button>)}
       </nav>
       <div className="sidebar-foot">
-        <div className="agent-status"><strong>Databricks Demo Gold</strong><span><i/> {dashboardLoading ? "Connecting…" : dashboardError ? "Connection error" : "Live data connected"}</span></div>
+        <div className="agent-status"><strong>Retail Data Workspace</strong><span><i/> {dashboardLoading ? "Connecting…" : dashboardError ? "Connection error" : "Data connected"}</span></div>
       </div>
     </aside>
 
@@ -405,107 +475,54 @@ useEffect(() => {
           <button className="primary-button" onClick={() => go("Executive Command Centre")}>← Back to Executive Command Centre</button>
         </section> : <>
           <div className="page-heading">
-            <div><div className="title-line"><h1>Executive Command Centre</h1><span className="illustrative-tag">{dashboardData?.data_environment ?? "CONNECTING TO DATABRICKS"}</span></div>
-              <p>Live retail performance, margin health, inventory and supply-chain signals from the connected Demo Gold layer.</p></div>
+            <div><div className="title-line"><h1>Executive Command Centre</h1><span className="illustrative-tag">RETAIL BUSINESS OVERVIEW</span></div>
+              <p>One view of campaign performance, sales, inventory health and supplier operations.</p></div>
             <div className="heading-actions"><button className="secondary-button" onClick={() => {setSeverity("ALL");setNotice("Showing all 8 active risks in the register.");}}>Review Live Risks</button><button className="primary-button" onClick={() => go("Promotion Planner")}>＋ Plan New Promotion</button></div>
           </div>
 
           {notice && <div className="notice"><span>ⓘ</span>{notice}<button onClick={() => setNotice("")}>×</button></div>}
 
           <section className="metrics-grid">
-  <Metric
-    label="TOTAL REVENUE"
-    value={dashboardLoading ? "Loading..." : formatCompactCurrency(Number(dashboardData?.summary?.total_revenue ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
-    note="Databricks · Demo Gold"
-    icon="▣"
-    tone="teal"
-  />
-
-  <Metric
-    label="GROSS PROFIT"
-    value={formatCompactCurrency(Number(dashboardData?.summary?.gross_profit ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
-    note={`${Number(dashboardData?.summary?.gross_margin_percent ?? 0).toFixed(2)}% gross margin`}
-    icon="↗"
-    tone="teal"
-  />
-
-  <Metric
-    label="TOTAL UNITS SOLD"
-    value={formatCompactNumber(Number(dashboardData?.summary?.total_units_sold ?? 0) / DEMO_AGGREGATE_NORMALIZER)}
-    note="Across all sales records"
-    icon="▤"
-    tone="blue"
-  />
-
-  <Metric
-    label="SALES RECORDS"
-    value={formatCompactNumber(dashboardData?.summary?.sales_records)}
-    note="Recorded transactions"
-    icon="▥"
-    tone="blue"
-  />
-
-  <Metric
-    label="PURCHASE ORDERS"
-    value={formatCompactNumber(dashboardData?.summary?.total_purchase_orders)}
-    note="Total purchase orders"
-    icon="▧"
-    tone="blue"
-  />
-
-  <Metric
-    label="HIGH-RISK PURCHASE ORDERS"
-    value={formatCompactNumber(dashboardData?.summary?.high_risk_purchase_orders)}
-    note="Require attention"
-    icon="!"
-    tone="red"
-  />
-
-  <Metric
-    label="TOTAL PROMOTIONS"
-    value={formatCompactNumber(dashboardData?.summary?.total_promotions)}
-    note="Campaign portfolio"
-    icon="⚑"
-    tone="teal"
-  />
-
-  <Metric
-    label="TOTAL PRODUCTS"
-    value={formatCompactNumber(dashboardData?.summary?.total_products)}
-    note="Product catalogue"
-    icon="▣"
-    tone="blue"
-  />
+  <Metric label="TOTAL REVENUE" value={dashboardLoading ? "Loading..." : formatCompactCurrency(Number(dashboardData?.summary?.total_revenue ?? 0) / DEMO_AGGREGATE_NORMALIZER)} note="Sales value in selected data" icon="▣" tone="teal" onDoubleClick={() => setActiveKpi("revenue")} />
+  <Metric label="GROSS PROFIT" value={formatCompactCurrency(Number(dashboardData?.summary?.gross_profit ?? 0) / DEMO_AGGREGATE_NORMALIZER)} note={`${Number(dashboardData?.summary?.gross_margin_percent ?? 0).toFixed(2)}% gross margin`} icon="↗" tone="teal" onDoubleClick={() => setActiveKpi("profit")} />
+  <Metric label="TOTAL UNITS SOLD" value={formatCompactNumber(Number(dashboardData?.summary?.total_units_sold ?? 0) / DEMO_AGGREGATE_NORMALIZER)} note="Units recorded as sold" icon="▤" tone="blue" onDoubleClick={() => setActiveKpi("units")} />
+  <Metric label="SALES RECORDS" value={formatCompactNumber(dashboardData?.summary?.sales_records)} note="Rows in sales performance data" icon="▥" tone="blue" onDoubleClick={() => setActiveKpi("sales-records")} />
+  <Metric label="PURCHASE ORDERS" value={formatCompactNumber(dashboardData?.summary?.total_purchase_orders)} note="Purchase orders in connected data" icon="▧" tone="blue" onDoubleClick={() => setActiveKpi("purchase-orders")} />
+  <Metric label="HIGH-RISK PURCHASE ORDERS" value={formatCompactNumber(dashboardData?.summary?.high_risk_purchase_orders)} note="Orders requiring procurement review" icon="!" tone="red" onDoubleClick={() => setActiveKpi("high-risk-po")} />
+  <Metric label="CAMPAIGNS IN PORTFOLIO" value={formatCompactNumber(campaignPortfolioRows.length)} note="Unique campaign plans by campaign ID" icon="⚑" tone="teal" onDoubleClick={() => setActiveKpi("promotions")} />
+  <Metric label="TOTAL PRODUCTS" value={formatCompactNumber(dashboardData?.summary?.total_products)} note="Products in connected catalogue" icon="▣" tone="blue" onDoubleClick={() => setActiveKpi("products")} />
 </section>
 
           <section className="analytics-grid">
             <article className="panel trend-panel">
-              <div className="panel-heading"><div><h2>Revenue & Gross Profit Trend</h2><p>Latest seven sales-performance records · Databricks Demo Gold</p></div></div>
+              <div className="panel-heading"><div><h2>Revenue & Gross Profit Trend</h2><p>Latest available sales periods · values shown on a shared currency scale</p></div></div>
               <RevenueChart rows={dashboardData?.sales_performance ?? []}/>
             </article>
             <div className="right-stack">
               <article className="panel severity-panel">
-                <div className="panel-heading"><h2>Risk Distribution by Severity</h2><button className="text-link" onClick={() => go("Promotion Risk Centre")}>Open Register</button></div>
+                <div className="panel-heading"><div><h2>Campaign Risk Distribution</h2><p>Unique campaign risk assessments by severity</p></div><button className="text-link" onClick={() => go("Promotion Risk Centre")}>Open Register</button></div>
                 <div className="severity-grid">
                   {severityCounts.map(({level,count,exposure})=><button key={level} className={`severity-box ${level.toLowerCase()}`} onClick={()=>{setSeverity(level);setSelectedRisk(null);go("Promotion Risk Centre");}}><small>{level}</small><strong>{count}</strong><span>{formatCompactCurrency(exposure)}</span></button>)}
                 </div>
               </article>
               <article className="panel roi-panel">
-                <div className="panel-heading"><h2>Campaign ROI Lift</h2><span className="panel-caption">Top 4 Active</span></div>
-                {campaignRisks.slice(0,4).map(r => <div className="roi-row" key={r.id}><div><span>{r.title}</span><strong className={r.severity==="HIGH"||r.severity==="CRITICAL"?"risk":"good"}>{r.severity} · {compactMoney(r.exposure)}</strong></div><div className="roi-track"><i className={r.severity==="HIGH"||r.severity==="CRITICAL"?"risk":"good"} style={{width:`${Math.max(12,100-["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(r.severity)*22)}%`}}/></div></div>)}
+                <div className="panel-heading"><div><h2>Priority Campaign Risks</h2><p>Highest estimated revenue exposure</p></div><span className="panel-caption">Top 4</span></div>
+                {priorityCampaignRisks.map(r => <div className="roi-row" key={r.id}><div><span>{r.title}</span><strong className={r.severity==="HIGH"||r.severity==="CRITICAL"?"risk":"good"}>{r.severity} · Est. {compactMoney(r.exposure)}</strong></div><div className="roi-track"><i className={r.severity==="HIGH"||r.severity==="CRITICAL"?"risk":"good"} style={{width:`${Math.max(12,100-["CRITICAL","HIGH","MEDIUM","LOW"].indexOf(r.severity)*22)}%`}}/></div></div>)}
+                {!priorityCampaignRisks.length && <div className="empty-state">No elevated campaign risks are currently available.</div>}
+                <small className="panel-caption">Exposure is an estimate based on planned units, selling price and risk severity; it is not realised ROI.</small>
               </article>
             </div>
           </section>
 
           <section className="lower-grid">
             <article className="panel risk-panel">
-              <div className="panel-heading"><div><h2>Highest-Priority Business Risks</h2><p>{filteredRisks.length} live inventory and purchase-order risk records</p></div><button className="text-link" onClick={() => go("Promotion Risk Centre")}>View risk register</button></div>
+              <div className="panel-heading"><div><h2>Highest-Priority Campaign Risks</h2><p>{filteredCampaignRisks.length} campaign assessments · select a risk to investigate</p></div><button className="text-link" onClick={() => go("Promotion Risk Centre")}>View risk register</button></div>
               <div className="risk-list">
-                {filteredRisks.slice(0,4).map(r => <button className="risk-row" key={r.id} onClick={() => setSelectedRisk(r)}>
+                {[...filteredCampaignRisks].sort((a,b)=>b.exposure-a.exposure).slice(0,4).map(r => <button className="risk-row" key={r.id} onClick={() => setSelectedRisk(r)}>
                   <div className="risk-row-top"><span className={`risk-pill ${r.severity.toLowerCase()}`}>{r.severity}</span><span className="sku">{r.sku}</span><strong>{compactMoney(r.exposure)}</strong></div>
                   <b>{r.title}</b><small>{r.detail}</small>
                 </button>)}
-                {filteredRisks.length === 0 && <div className="empty-state">No matching risks. Try another search or severity.</div>}
+                {filteredCampaignRisks.length === 0 && <div className="empty-state">No matching campaign risks. Try another search or severity.</div>}
               </div>
               {selectedRisk && <div className="risk-detail"><button className="close-detail" onClick={() => setSelectedRisk(null)}>×</button><span className={`risk-pill ${selectedRisk.severity.toLowerCase()}`}>{selectedRisk.severity} · {selectedRisk.id}</span><h3>{selectedRisk.title}</h3><p>{selectedRisk.detail}</p><div><span>Campaign</span><strong>{selectedRisk.campaign}</strong><span>Exposure</span><strong>{compactMoney(selectedRisk.exposure)}</strong></div><button className="primary-button" onClick={() => go("AI Investigations")}>Investigate risk →</button></div>}
             </article>
@@ -521,11 +538,57 @@ useEffect(() => {
               {campaignPlanRows.slice(0,4).map((p:any,i:number)=><button className="calendar-event medium" key={p.campaign_id??i} onClick={()=>go("Campaign Calendar")}><span><b>{p.planned_start_date??"Date unavailable"} – {p.planned_end_date??"—"}</b><small>{p.campaign_name??p.campaign_id??"Campaign"} · {campaignRiskRows.find((r:any)=>String(r.campaign_id)===String(p.campaign_id))?.campaign_risk_level??"PENDING ASSESSMENT"}</small></span><i/></button>)}
             </article>
           </section>
-          <footer className="footer"><span>RETAIL NEXUS AI</span><span>{dashboardError || "Live Demo Gold analytics · Recommendations are simulated, not executed."}</span></footer>
+          <footer className="footer"><span>RETAIL NEXUS AI</span><span>{dashboardError || "Connected retail analytics · Recommendations are decision support and are not applied automatically."}</span></footer>
         </>}
         </Suspense>
       </main>
     </div>
+    {activeKpi && <div className="kpi-modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setActiveKpi(null); }}>
+      <section className="kpi-modal" role="dialog" aria-modal="true" aria-labelledby="kpi-modal-title">
+        <header className="kpi-modal-header">
+          <div><span className="kpi-modal-eyebrow">RETAIL MANAGER VIEW · KPI EXPLAINED</span>
+            <h2 id="kpi-modal-title">{{"revenue":"Total Revenue","profit":"Gross Profit","units":"Total Units Sold","sales-records":"Sales Records","purchase-orders":"Purchase Orders","high-risk-po":"High-Risk Purchase Orders","promotions":"Campaigns in Portfolio","products":"Total Products"}[activeKpi] ?? "KPI Details"}</h2>
+            <p>Double-clicked KPI · definition, calculation, business meaning and supporting records.</p>
+          </div>
+          <button className="kpi-modal-close" onClick={() => setActiveKpi(null)} aria-label="Close details">×</button>
+        </header>
+
+        {activeKpi === "revenue" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Total sales value recorded in the connected sales data for the current dashboard dataset. It is historical recorded revenue, not forecast revenue or revenue saved by Retail Nexus.</p><b>How it is calculated</b><p>Sum of sales transaction revenue (units sold × realised selling price), using the backend summary and its documented demo normalisation.</p><b>Why a retail manager checks it</b><p>To understand the sales base, compare periods and identify which products, stores and campaigns contribute most to sales.</p><b>Promotion decision</b><p>Before approving a promotion, compare expected campaign sales with the historical baseline. Do not treat all historical revenue as campaign revenue.</p></div>
+          <KpiEvidenceTable title="Sales evidence" rows={dashboardData?.sales_performance ?? []} columns={["sale_date","period","product_id","store_id","units_sold","total_revenue","revenue"]} />
+        </>}
+        {activeKpi === "profit" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Revenue remaining after product cost, before any additional expenses not represented in the connected dataset. Gross margin is gross profit divided by revenue.</p><b>How it is calculated</b><p>Gross profit = sales revenue − cost of goods sold. Gross margin % = gross profit ÷ sales revenue × 100.</p><b>Why it matters</b><p>A promotion can increase sales while reducing profit if the discount is too deep. Managers should protect margin, not chase revenue alone.</p><b>Promotion approval check</b><ul><li>Confirm unit cost and current selling price.</li><li>Calculate the discounted selling price.</li><li>Check expected gross profit per unit and total campaign gross profit.</li><li>Reject or revise discounts that breach the retailer's margin floor.</li></ul></div>
+          <KpiEvidenceTable title="Product performance evidence" rows={dashboardData?.product_performance ?? []} columns={["product_id","product_name","units_sold","total_revenue","gross_profit","gross_margin_percent"]} />
+        </>}
+        {activeKpi === "units" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Total quantity of units recorded as sold. This is a volume measure, not a count of unique customers or transactions.</p><b>Why it matters</b><p>Sales velocity helps estimate how much stock a store may need during a promotion. High unit sales can create stockout risk when inventory and replenishment are insufficient.</p><b>Promotion readiness</b><ul><li>Review recent daily/weekly unit sales for the exact SKU and store.</li><li>Compare planned campaign quantity with available stock.</li><li>Include expected demand uplift only when supported by historical campaign evidence.</li></ul></div>
+          <KpiEvidenceTable title="Sales volume evidence" rows={dashboardData?.sales_performance ?? []} columns={["sale_date","product_id","store_id","units_sold","total_revenue"]} />
+        </>}
+        {activeKpi === "sales-records" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Number of sales-performance records included in the summary. One row may represent an aggregated product/store/date record; it should not automatically be described as one customer transaction.</p><b>Why it matters</b><p>It indicates the breadth of sales history available for analysis. More records do not automatically mean more sales or better performance.</p><b>Manager action</b><p>Check date coverage, missing days, product/store coverage and whether the selected reporting period matches the promotion period.</p></div>
+          <KpiEvidenceTable title="Recent sales records" rows={(dashboardData?.sales_performance ?? []).slice(0,100)} columns={["sale_date","period","product_id","store_id","units_sold","total_revenue","gross_profit"]} />
+        </>}
+        {activeKpi === "purchase-orders" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Count of purchase orders represented in the connected purchase-order data. A purchase order can contain multiple product/store lines.</p><b>Why it matters to promotions</b><p>Supplier replenishment is part of campaign readiness. Do not count outstanding PO quantities as on-hand stock until the goods are received.</p><b>What a manager should verify</b><ul><li>Expected delivery date is before campaign launch.</li><li>Outstanding quantity covers the replenishment requirement.</li><li>Supplier and store allocation are correct.</li><li>Late or partially received orders have an agreed recovery action.</li></ul></div>
+          <KpiEvidenceTable title="Purchase-order evidence" rows={simPORows.length ? simPORows : (dashboardData?.purchase_order_analytics ?? [])} columns={["po_id","po_line_id","supplier_name","supplier_id","product_id","store_id","expected_delivery_date","order_quantity","received_quantity","outstanding_quantity","order_status","delay_days"]} />
+        </>}
+        {activeKpi === "high-risk-po" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Purchase orders or PO lines classified as high risk by the connected procurement risk data. Confirm whether the backend counts distinct PO IDs or individual lines before comparing this number with total purchase orders.</p><b>Why it matters</b><p>Late or short supply can leave stores without enough inventory during a promotion and create avoidable lost-sales exposure.</p><b>Manager action</b><ul><li>Prioritise suppliers with overdue outstanding quantities.</li><li>Confirm revised delivery dates.</li><li>Check affected campaigns and stores.</li><li>Move stock, reduce planned quantity or postpone a risky campaign where needed.</li></ul></div>
+          <KpiEvidenceTable title="Purchase-order risk evidence" rows={(dashboardData?.purchase_order_analytics ?? []).filter((r:any)=>/HIGH|CRITICAL|DELAY/i.test(String(r.risk_level??r.risk_status??r.order_status??"")))} columns={["po_id","supplier_name","product_id","store_id","expected_delivery_date","outstanding_quantity","delay_days","risk_level","risk_status"]} />
+        </>}
+        {activeKpi === "promotions" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Number of unique campaign plans after de-duplicating by campaign ID across the original and simulation-aligned campaign plan tables. A campaign is not the same as a promotion event or an individual store/product placement; use the campaign ID to avoid double-counting.</p><b>Why a retail manager needs it</b><p>This is the workload that needs commercial and operational approval. Each campaign must be checked for product/store availability, demand, replenishment, supplier timing and margin before launch.</p><b>Promotion approval checklist</b><ul><li>Product, store, dates, campaign quantity and discount are confirmed.</li><li>Available stock plus confirmed replenishment can cover demand.</li><li>Demand forecast is based on sales history and seasonality where available.</li><li>Supplier delivery dates are reliable and overdue PO quantities are excluded from available stock.</li><li>Discounted selling price meets the margin floor.</li><li>Store operations, marketing assets and campaign calendar are ready.</li><li>Risky plans are investigated and simulated before approval.</li></ul></div>
+          <div className="kpi-detail-stats"><span><b>{campaignStatusCounts.PLANNED}</b> Planned</span><span><b>{campaignStatusCounts.IN_PROGRESS}</b> In progress</span><span><b>{campaignStatusCounts.COMPLETED}</b> Completed</span></div>
+          <KpiEvidenceTable title="Campaign plan evidence" rows={campaignPortfolioRows} columns={["campaign_id","campaign_name","product_id","sku_id","store_id","planned_start_date","planned_end_date","planned_quantity","planned_discount_pct","campaign_status"]} />
+        </>}
+        {activeKpi === "products" && <>
+          <div className="kpi-explainer"><b>What it means</b><p>Number of products represented in the connected product catalogue summary. This is not the number of SKUs available in every store.</p><b>Why it matters</b><p>Managers need to know which products are eligible for promotion and whether each product has complete pricing, cost, inventory and supplier information.</p><b>Promotion readiness</b><ul><li>Product has a valid SKU and category.</li><li>Selling price and unit cost are available.</li><li>Store-level stock and sales history exist.</li><li>Supplier and replenishment information are available where relevant.</li></ul></div>
+          <KpiEvidenceTable title="Product performance evidence" rows={dashboardData?.product_performance ?? []} columns={["product_id","product_name","category","units_sold","total_revenue","gross_profit"]} />
+        </>}
+        <footer className="kpi-modal-footer"><span>Source: connected Retail Nexus data. Values describe the available dataset, not guaranteed future outcomes.</span><button className="primary-button" onClick={() => { const destination = activeKpi === "promotions" ? "Campaign Calendar" : activeKpi === "purchase-orders" || activeKpi === "high-risk-po" ? "Promotion Risk Centre" : "Promotion Planner"; setActiveKpi(null); go(destination); }}>Open relevant workspace →</button></footer>
+      </section>
+    </div>}
     {copilotOpen && <Suspense fallback={null}><CopilotPanel open={copilotOpen} onClose={() => setCopilotOpen(false)} onOpen={() => setCopilotOpen(true)} /></Suspense>}
   </div>;
 }
