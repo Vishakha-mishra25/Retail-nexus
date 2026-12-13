@@ -1,0 +1,133 @@
+from __future__ import annotations
+
+import json
+from datetime import date, datetime, timezone
+from typing import Any
+
+from backend.app.data_access.catalog_repository import CatalogRepository
+from backend.app.llm.contracts import LLMRequest
+from backend.app.llm.gateway import LLMGateway
+
+
+class CampaignInvestigationService:
+    """Campaign-scoped evidence collection, specialist analysis and Claude synthesis."""
+
+    def __init__(self, repository: CatalogRepository | None = None, llm_gateway: LLMGateway | None = None):
+        self.repository = repository or CatalogRepository()
+        self.llm_gateway = llm_gateway or LLMGateway()
+
+    def _rows(self, schema: str, table: str, column: str, value: str, limit: int = 1000):
+        return self.repository.get_table_rows_by_column(schema, table, column, value, limit)
+
+    @staticmethod
+    def _num(row: dict[str, Any] | None, key: str):
+        if not row or row.get(key) is None:
+            return None
+        try:
+            return float(row[key])
+        except (TypeError, ValueError):
+            return None
+
+    def investigate(self, campaign_id: str) -> dict[str, Any]:
+        if not campaign_id or len(campaign_id) > 128:
+            raise ValueError("A valid campaign_id is required.")
+        plans = self._rows("demo_gold", "marketing_campaign_plan_sim", "campaign_id", campaign_id, 5)
+        if not plans:
+            raise LookupError(f"Campaign {campaign_id} was not found in marketing_campaign_plan_sim.")
+        campaign = plans[0]
+        sku = str(campaign.get("product_id") or campaign.get("sku_id") or "").strip()
+        store = str(campaign.get("store_id") or "").strip()
+        if not sku or not store:
+            raise ValueError("Campaign is missing product_id or store_id; investigation cannot safely continue.")
+
+        products = self._rows("bronze", "sim_products", "product_id", sku, 10)
+        inventory = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, store, 1000)
+        sales = self.repository.get_simulator_rows("bronze", "sim_sales_daily", sku, store, 1000)
+        purchase_orders = self.repository.get_simulator_rows("bronze", "sim_purchase_orders", sku, store, 1000)
+        product = products[0] if products else {}
+        inv = inventory[0] if inventory else {}
+
+        # Summarize only observed rows; never infer a forecast or availability from missing records.
+        sales_units = sum(self._num(r, "units_sold") or 0 for r in sales)
+        sales_revenue = sum(self._num(r, "total_revenue") or 0 for r in sales)
+        sales_gross_profit = sum(self._num(r, "gross_profit") or 0 for r in sales)
+        outstanding_pos = [r for r in purchase_orders if (self._num(r, "outstanding_quantity") or 0) > 0]
+        overdue_pos = [r for r in outstanding_pos if str(r.get("order_status", "")).upper() in {"DELAYED", "OVERDUE"}]
+        outstanding_qty = sum(self._num(r, "outstanding_quantity") or 0 for r in outstanding_pos)
+        planned_qty = self._num(campaign, "planned_quantity")
+        daily_demand = self._num(inv, "avg_daily_units_28d")
+        stock = self._num(inv, "stock_quantity")
+        duration = None
+        try:
+            start = date.fromisoformat(str(campaign.get("planned_start_date"))[:10])
+            end = date.fromisoformat(str(campaign.get("planned_end_date"))[:10])
+            duration = (end - start).days + 1
+        except (TypeError, ValueError):
+            pass
+        baseline_demand = daily_demand * duration if daily_demand is not None and duration else None
+        projected_stock = stock - baseline_demand - planned_qty if stock is not None and baseline_demand is not None and planned_qty is not None else None
+        price = self._num(product, "selling_price") or self._num(inv, "selling_price")
+        cost = self._num(product, "unit_cost") or self._num(inv, "unit_cost")
+        discount = self._num(campaign, "planned_discount_pct")
+        discounted_price = price * (1 - discount / 100) if price is not None and discount is not None else None
+        campaign_revenue = discounted_price * planned_qty if discounted_price is not None and planned_qty is not None else None
+        campaign_gp = (discounted_price - cost) * planned_qty if discounted_price is not None and cost is not None and planned_qty is not None else None
+
+        evidence = {
+            "campaign": campaign, "product": product, "inventory": inv,
+            "sales_summary": {"rows_returned": len(sales), "observed_units": sales_units, "observed_revenue": sales_revenue, "observed_gross_profit": sales_gross_profit},
+            "purchase_orders": purchase_orders,
+            "purchase_order_summary": {"rows_returned": len(purchase_orders), "outstanding_po_count": len(outstanding_pos), "overdue_po_count": len(overdue_pos), "outstanding_units": outstanding_qty, "overdue_po_rows": overdue_pos},
+            "calculated_scenario": {"campaign_days": duration, "baseline_demand_units": baseline_demand, "projected_stock_after_baseline_and_campaign": projected_stock, "regular_price": price, "unit_cost": cost, "discounted_price": discounted_price, "campaign_revenue_if_all_planned_units_sell": campaign_revenue, "campaign_gross_profit_if_all_planned_units_sell": campaign_gp},
+            "data_limitations": ["Inventory and sales rows reflect their recorded snapshot/history, not guaranteed future availability.", "Campaign quantity is treated as additional to baseline demand only for this scenario calculation; actual incremental demand uplift is not established.", "Supplier delivery commitments must be checked against their expected dates and the campaign dates.", "Missing data is not imputed."],
+        }
+
+        findings = self._specialist_findings(campaign, inv, product, sales, purchase_orders, evidence)
+        request = LLMRequest(
+            task="campaign_root_cause_investigation",
+            system_prompt=("You are the cross-functional Retail Nexus AI investigation orchestrator using Claude. "
+                "Analyze only the supplied evidence. Do not invent facts, causal certainty, demand uplift, stock, delivery dates, savings, or availability. "
+                "Separate confirmed observations from hypotheses and missing evidence. Compare feasible actions and explain trade-offs. "
+                "Return valid JSON only with keys: executive_summary, why_it_is_happening (array), what_happens_if_no_action, "
+                "recommended_action, alternative_actions (array), prevention_plan (array), financial_impact, confidence, "
+                "missing_information (array), human_approval_required. Include evidence references in each factor. "
+                "If evidence is stale or insufficient, say so and recommend verification before execution."),
+            user_prompt="Investigate this campaign end-to-end. Identify why the risk may occur, what could happen without action, and how to prevent it. Compare postponement, quantity reduction, discount adjustment, store transfer and replenishment only where evidence supports feasibility.\n" + json.dumps({"evidence": evidence, "specialist_findings": findings}, default=str),
+            context={"campaign_id": campaign_id, "sku": sku, "store_id": store},
+            max_output_tokens=5000,
+        )
+        llm_response = self.llm_gateway.generate(request)
+        try:
+            analysis = json.loads(llm_response.content)
+        except (TypeError, json.JSONDecodeError):
+            analysis = {"raw_analysis": llm_response.content, "parse_warning": "Model response was not valid JSON."}
+        return {
+            "status": "completed", "campaign_id": campaign_id, "product_id": sku, "store_id": store,
+            "run_id": f"CAMPAIGN-INVESTIGATION-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
+            "execution": {"specialist_analysis": "DETERMINISTIC_EVIDENCE_EXTRACTION", "reasoning_provider": llm_response.provider, "model": llm_response.model, "is_mock": bool(llm_response.metadata.get("is_mock", False))},
+            "agent_findings": findings, "evidence": evidence, "ai_investigation": analysis,
+            "requires_human_approval": True,
+        }
+
+    @staticmethod
+    def _specialist_findings(campaign, inventory, product, sales, pos, evidence):
+        stock = inventory.get("stock_quantity")
+        coverage = inventory.get("coverage_days")
+        daily = inventory.get("avg_daily_units_28d")
+        outstanding = [r for r in pos if float(r.get("outstanding_quantity") or 0) > 0]
+        delayed = [r for r in outstanding if str(r.get("order_status", "")).upper() in {"DELAYED", "OVERDUE"}]
+        margin = None
+        price = float(product.get("selling_price") or inventory.get("selling_price") or 0)
+        cost = float(product.get("unit_cost") or inventory.get("unit_cost") or 0)
+        if price:
+            margin = (price - cost) / price * 100
+        calc = evidence["calculated_scenario"]
+        return [
+            {"agent_id":"INVENTORY_INTELLIGENCE","agent_name":"Inventory Intelligence Agent","observations":[f"Recorded stock: {stock if stock is not None else 'unavailable'}",f"Recorded coverage days: {coverage if coverage is not None else 'unavailable'}",f"Average daily units (28d): {daily if daily is not None else 'unavailable'}",f"Scenario projected stock: {calc['projected_stock_after_baseline_and_campaign'] if calc['projected_stock_after_baseline_and_campaign'] is not None else 'not calculable'}"],"evidence_source":"bronze.sim_inventory"},
+            {"agent_id":"SUPPLY_CHAIN_EXCEPTION","agent_name":"Supply Chain Exception Agent","observations":[f"PO rows reviewed: {len(pos)}",f"Outstanding PO rows: {len(outstanding)}",f"Delayed outstanding PO rows: {len(delayed)}",f"Outstanding units: {sum(float(r.get('outstanding_quantity') or 0) for r in outstanding)}"],"evidence_source":"bronze.sim_purchase_orders"},
+            {"agent_id":"REVENUE_MARGIN_RECOVERY","agent_name":"Revenue & Margin Recovery Agent","observations":[f"Historical sales rows reviewed: {len(sales)}",f"Historical revenue observed: {evidence['sales_summary']['observed_revenue']}",f"Unit gross margin at regular price: {margin if margin is not None else 'not calculable'}%",f"Campaign gross profit scenario: {calc['campaign_gross_profit_if_all_planned_units_sell']}"],"evidence_source":"bronze.sim_sales_daily + bronze.sim_products"},
+            {"agent_id":"PRICING_MARKDOWN","agent_name":"Pricing & Markdown Agent","observations":[f"Planned discount: {campaign.get('planned_discount_pct')}%",f"Regular price: {calc['regular_price']}",f"Discounted price: {calc['discounted_price']}","No price-elasticity evidence was supplied; incremental demand response is unknown."],"evidence_source":"demo_gold.marketing_campaign_plan_sim + bronze.sim_products"},
+            {"agent_id":"ROOT_CAUSE_ANALYSIS","agent_name":"Root-Cause Analysis Agent","observations":["Potential stock pressure is evaluated from recorded stock, baseline demand and planned campaign quantity.","Supplier delay is considered only for PO rows with outstanding quantity and delayed status.","These are contributing signals, not proof of a single causal chain."],"evidence_source":"Cross-functional joined evidence"},
+            {"agent_id":"DECISION_ORCHESTRATION","agent_name":"Decision & Orchestration Agent","observations":["Compare campaign postponement, quantity reduction, discount adjustment, store transfer and replenishment only after checking feasibility.","No operational action is executed automatically."],"evidence_source":"Specialist evidence synthesis"},
+            {"agent_id":"VERIFICATION_LEARNING","agent_name":"Verification & Learning Agent","observations":["Record the approved action, implementation date and post-action stock, sales, revenue and margin.","Expected impact must not be labelled realized until measured."],"evidence_source":"Outcome verification requirements"},
+        ]

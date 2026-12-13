@@ -71,3 +71,20 @@ def agent_registry():
             for agent in service.agents
         ],
     }
+
+
+@router.post("/campaign/{campaign_id}/investigate")
+def investigate_campaign(campaign_id: str):
+    """Run a fresh, campaign-scoped evidence investigation and Claude synthesis."""
+    from backend.app.services.campaign_investigation_service import CampaignInvestigationService
+
+    try:
+        return CampaignInvestigationService().investigate(campaign_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Campaign investigation could not complete: {str(exc)[:300]}") from exc
