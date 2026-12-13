@@ -144,9 +144,7 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
     return { unitsAtRisk, recoverableUnits, remainingUnits, revenueAtRisk, revenueProtected, grossProfitAtRisk, grossProfitProtected, driver, canEstimate, demandGap };
   }, [evidence, recoveryRate, selectedAction, exposureDays]);
 
-  const findings = recommendation?.evidence;
-  const findingsText = Array.isArray(findings) ? findings.map((x: any) => typeof x === "string" ? x : JSON.stringify(x)).join(" · ") : typeof findings === "object" && findings ? JSON.stringify(findings) : text(findings, "Investigation evidence was not attached.");
-  const action = String(selectedAction?.action ?? recommendation?.recommended_action ?? recommendation?.action ?? recommendation?.title ?? "No AI recommendation was passed from the investigation.");
+  const action = String(selectedAction?.action ?? recommendation?.recommended_action ?? recommendation?.action ?? recommendation?.title ?? "No Claude recommendation was passed from the investigation.");
   const riskTitle = String(riskContext?.title ?? recommendation?.title ?? "Selected retail risk");
   const hasFinancialImpact = impactModel.canEstimate;
 
@@ -164,7 +162,6 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
       <h3 style={{ margin: "8px 0" }}>{riskTitle}</h3>
       <p style={{ color: "#64748b", margin: 0 }}>Risk ID: <b>{text(riskContext?.id ?? recommendation?.id)}</b> · SKU: <b>{text(sku)}</b> · Store: <b>{text(storeId)}</b></p>
       <div className="sim-selection-note"><strong>AI investigation recommendation</strong>{remediationPlan.length>1&&<label style={{display:"block",fontWeight:600,margin:"10px 0 6px"}}>Choose the intervention to simulate<select value={selectedActionIndex} onChange={e=>{setSelectedActionIndex(Number(e.target.value));setApplied(false);}} style={{display:"block",width:"100%",marginTop:6,padding:10,border:"1px solid #cbd5e1",borderRadius:8,background:"white"}}>{remediationPlan.map((item:any,index:number)=><option value={index} key={`${index}-${item.agent_name}`}>{index+1}. {item.action}</option>)}</select></label>}<p style={{ fontSize: 14, color: "#1e293b" }}><b>{action}</b></p><p>Recommended by: {text(selectedAction?.agent_name ?? recommendation?.agent_name, "AI Investigation") } · Priority: {text(selectedAction?.priority ?? recommendation?.priority ?? riskContext?.severity)}</p>{selectedAction?.why&&<p><b>Why this intervention:</b> {selectedAction.why}</p>}</div>
-      <div className="sim-selection-note"><strong>Investigation evidence</strong><p>{findingsText}</p></div>
       <div className="sim-selection-note"><strong>Complete AI remediation plan carried from investigation</strong>{remediationPlan.length ? remediationPlan.map((item:any,index:number)=><div key={`${item.step??index}-${item.agent_name??"agent"}`} style={{padding:"12px 0",borderTop:index?"1px solid #e2e8f0":0}}><b>{item.step??index+1}. {item.action}</b><p><b>Why:</b> {item.why??"See investigation evidence"}</p><p><b>Source agent:</b> {item.agent_name??"Specialist agent"} · <b>Priority:</b> {item.priority??"REVIEW"}</p><p><b>Dependency:</b> {item.requires_human_approval?"Human approval and operational validation required":"See action details"}</p></div>) : <p>No detailed remediation plan was returned by the investigation. Do not substitute a generic action.</p>}</div>
     </section>
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timezone
 from typing import Any
 
@@ -89,18 +90,21 @@ class CampaignInvestigationService:
                 "Analyze only the supplied evidence. Do not invent facts, causal certainty, demand uplift, stock, delivery dates, savings, or availability. "
                 "Separate confirmed observations from hypotheses and missing evidence. Compare feasible actions and explain trade-offs. "
                 "Return valid JSON only with keys: executive_summary, why_it_is_happening (array), what_happens_if_no_action, "
-                "recommended_action, alternative_actions (array), prevention_plan (array), financial_impact, confidence, "
-                "missing_information (array), human_approval_required. Include evidence references in each factor. "
+                "recommended_action (a concrete action, never a generic placeholder), recommendation_rationale, "
+                "alternative_actions (array of objects with action and trade_off), prevention_plan (array of actionable steps), "
+                "financial_impact, confidence, missing_information (array), human_approval_required. "
+                "Include evidence references in each factor. Return a concise, business-ready recommendation. "
                 "If evidence is stale or insufficient, say so and recommend verification before execution."),
             user_prompt="Investigate this campaign end-to-end. Identify why the risk may occur, what could happen without action, and how to prevent it. Compare postponement, quantity reduction, discount adjustment, store transfer and replenishment only where evidence supports feasibility.\n" + json.dumps({"evidence": evidence, "specialist_findings": findings}, default=str),
             context={"campaign_id": campaign_id, "sku": sku, "store_id": store},
             max_output_tokens=5000,
         )
         llm_response = self.llm_gateway.generate(request)
-        try:
-            analysis = json.loads(llm_response.content)
-        except (TypeError, json.JSONDecodeError):
-            analysis = {"raw_analysis": llm_response.content, "parse_warning": "Model response was not valid JSON."}
+        analysis = self._parse_model_json(llm_response.content)
+        if not isinstance(analysis, dict):
+            analysis = {"raw_analysis": str(llm_response.content), "parse_warning": "Claude response could not be parsed as structured JSON."}
+        if not analysis.get("recommended_action"):
+            analysis["parse_warning"] = analysis.get("parse_warning") or "Claude response did not include a final recommended_action."
         return {
             "status": "completed", "campaign_id": campaign_id, "product_id": sku, "store_id": store,
             "run_id": f"CAMPAIGN-INVESTIGATION-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
