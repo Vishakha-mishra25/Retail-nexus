@@ -39,14 +39,31 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const recommendation=String(val(risk,["next"],"Review the source evidence and validate an appropriate operational action."));
   const context=useMemo(()=>({risk_id:riskId,sku,product,campaign,severity,exposure,source_record:raw}),[riskId,sku,product,campaign,severity,exposure,raw]);
 
-  // Investigations are intentionally user-triggered. Navigation/mounting must never spend LLM tokens.
+  // Persist completed investigations per campaign + SKU. This component unmounts
+  // during navigation, so component state alone would discard the report and invite
+  // an unnecessary Bedrock rerun when the user returns.
+  const investigationCacheKey = `rn_campaign_investigation:${campaignId || riskId}:${sku}`;
   useEffect(() => {
-    setFindings([]);
-    setAgentRun(false);
-    setAgentError("");
     setAgentLoading(false);
-    setInvestigationReport(null);
-  }, [riskId, sku, campaignId]);
+    setAgentError("");
+    try {
+      const saved = sessionStorage.getItem(investigationCacheKey);
+      const cached = saved ? JSON.parse(saved) : null;
+      if (cached?.report?.ai_investigation?.recommended_action) {
+        setFindings(Array.isArray(cached.findings) ? cached.findings : []);
+        setInvestigationReport(cached.report);
+        setAgentRun(true);
+      } else {
+        setFindings([]);
+        setInvestigationReport(null);
+        setAgentRun(false);
+      }
+    } catch {
+      setFindings([]);
+      setInvestigationReport(null);
+      setAgentRun(false);
+    }
+  }, [investigationCacheKey]);
 
   async function runInvestigation() {
     if (!risk || !sku || sku === "—" || !authToken || agentLoading) return;
@@ -56,9 +73,8 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     }
     setAgentLoading(true);
     setAgentError("");
-    setInvestigationReport(null);
-    setFindings([]);
-    setAgentRun(false);
+    // Keep the previous successful report visible while an explicitly requested
+    // refresh runs. A failed refresh must not erase the last good investigation.
     try {
       const response = await fetch(`${API_BASE}/api/v1/agents/campaign/${encodeURIComponent(campaignId)}/investigate`, {
         method: "POST",
@@ -84,8 +100,11 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       setFindings(rows);
       setInvestigationReport(data);
       setAgentRun(true);
+      try {
+        sessionStorage.setItem(investigationCacheKey, JSON.stringify({ findings: rows, report: data, savedAt: new Date().toISOString() }));
+      } catch { /* session cache is best-effort; current view remains usable */ }
     } catch (e) {
-      setFindings([]);
+      // Preserve any prior successful result if a manual refresh fails.
       setAgentError(e instanceof Error ? e.message : "Unable to run investigation");
     } finally {
       setAgentLoading(false);
