@@ -102,37 +102,52 @@ class CampaignInvestigationService:
         campaign_revenue = discounted_price * planned_qty if discounted_price is not None and planned_qty is not None else None
         campaign_gp = (discounted_price - cost) * planned_qty if discounted_price is not None and cost is not None and planned_qty is not None else None
 
+        # Keep full evidence available to the UI/API, but send only compact summaries to Claude.
+        # Large raw PO arrays and long sales histories increase latency and token cost without
+        # improving the decision; representative PO rows retain traceable context.
+        po_examples = [{k: r.get(k) for k in ("po_id", "supplier_name", "expected_delivery_date", "order_status", "outstanding_quantity", "delay_days", "snapshot_date")} for r in outstanding_pos[:5]]
         evidence = {
             "campaign": campaign, "product": product, "inventory": inv,
             "sales_summary": {"rows_returned": len(sales), "observed_units": sales_units, "observed_revenue": sales_revenue, "observed_gross_profit": sales_gross_profit},
-            "purchase_orders": purchase_orders,
-            "purchase_order_summary": {"rows_returned": len(purchase_orders), "outstanding_po_count": len(outstanding_pos), "overdue_po_count": len(overdue_pos), "outstanding_units": outstanding_qty, "overdue_po_rows": overdue_pos},
+            "purchase_order_summary": {"rows_returned": len(purchase_orders), "outstanding_po_count": len(outstanding_pos), "overdue_po_count": len(overdue_pos), "outstanding_units": outstanding_qty, "overdue_po_rows": po_examples},
             "calculated_scenario": {"campaign_days": duration, "baseline_demand_units": baseline_demand, "projected_stock_after_baseline_and_campaign": projected_stock, "regular_price": price, "unit_cost": cost, "discounted_price": discounted_price, "campaign_revenue_if_all_planned_units_sell": campaign_revenue, "campaign_gross_profit_if_all_planned_units_sell": campaign_gp},
             "data_limitations": ["Inventory and sales rows reflect their recorded snapshot/history, not guaranteed future availability.", "Campaign quantity is treated as additional to baseline demand only for this scenario calculation; actual incremental demand uplift is not established.", "Supplier delivery commitments must be checked against their expected dates and the campaign dates.", "Missing data is not imputed."],
         }
 
         findings = self._specialist_findings(campaign, inv, product, sales, purchase_orders, evidence)
+        llm_evidence = {
+            "campaign": evidence["campaign"], "product": evidence["product"],
+            "inventory": evidence["inventory"], "sales_summary": evidence["sales_summary"],
+            "purchase_order_summary": evidence["purchase_order_summary"],
+            "calculated_scenario": evidence["calculated_scenario"],
+            "data_limitations": evidence["data_limitations"],
+        }
         request = LLMRequest(
             task="campaign_root_cause_investigation",
-            system_prompt=("You are the cross-functional Retail Nexus AI investigation orchestrator using Claude. "
-                "Analyze only the supplied evidence. Do not invent facts, causal certainty, demand uplift, stock, delivery dates, savings, or availability. "
-                "Separate confirmed observations from hypotheses and missing evidence. Compare feasible actions and explain trade-offs. "
-                "Return valid JSON only with keys: executive_summary, why_it_is_happening (array), what_happens_if_no_action, "
-                "recommended_action (a concrete action, never a generic placeholder), recommendation_rationale, "
-                "alternative_actions (array of objects with action and trade_off), prevention_plan (array of actionable steps), "
-                "financial_impact, confidence, missing_information (array), human_approval_required. "
-                "Include evidence references in each factor. Return a concise, business-ready recommendation. "
-                "If evidence is stale or insufficient, say so and recommend verification before execution."),
-            user_prompt="Investigate this campaign end-to-end. Identify why the risk may occur, what could happen without action, and how to prevent it. Compare postponement, quantity reduction, discount adjustment, store transfer and replenishment only where evidence supports feasibility.\n" + json.dumps({"evidence": evidence, "specialist_findings": findings}, default=str),
+            system_prompt=(
+                "You are Retail Nexus AI powered by Claude. Investigate the campaign using ONLY the supplied evidence. "
+                "Identify root causes, distinguish facts from hypotheses, quantify consequences only from supplied calculations, "
+                "compare practical corrective actions, and choose one specific best-supported recommendation. "
+                "Do not invent demand uplift, current stock, delivery promises, savings, or store-transfer availability. "
+                "If the snapshot is stale, make verification the first prevention step. Keep every field concise: 1-2 sentences; "
+                "return the requested structured tool response only."
+            ),
+            user_prompt=(
+                "Run a concise cross-functional root-cause investigation. Explain WHY the campaign may be at risk, "
+                "WHAT happens without intervention, HOW to prevent it, and compare feasible alternatives. "
+                "Do not assume a store transfer or replenishment is feasible without evidence.\n" +
+                json.dumps({"evidence": llm_evidence, "specialist_findings": findings}, default=str, separators=(",", ":"))
+            ),
             context={"campaign_id": campaign_id, "sku": sku, "store_id": store},
-            max_output_tokens=5000,
+            max_output_tokens=1400,
         )
         llm_response = self.llm_gateway.generate(request)
         analysis = self._parse_model_json(llm_response.content)
         if not isinstance(analysis, dict):
             analysis = {"raw_analysis": str(llm_response.content), "parse_warning": "Claude response could not be parsed as structured JSON."}
         if not analysis.get("recommended_action"):
-            analysis["parse_warning"] = analysis.get("parse_warning") or "Claude response did not include a final recommended_action."
+            stop_reason = llm_response.metadata.get("stop_reason", "unknown")
+            raise RuntimeError(f"Claude response did not contain the required recommendation structure (Bedrock stop reason: {stop_reason}).")
         return {
             "status": "completed", "campaign_id": campaign_id, "product_id": sku, "store_id": store,
             "run_id": f"CAMPAIGN-INVESTIGATION-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
