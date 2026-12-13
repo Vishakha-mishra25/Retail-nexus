@@ -29,6 +29,34 @@ class CampaignInvestigationService:
         except (TypeError, ValueError):
             return None
 
+
+    @staticmethod
+    def _parse_model_json(content: Any) -> dict[str, Any] | None:
+        """Parse a JSON object from Claude output, including fenced or prefixed text."""
+        if isinstance(content, dict):
+            return content
+        if not isinstance(content, str) or not content.strip():
+            return None
+
+        text = content.strip()
+        # Remove common Markdown JSON fences without assuming they are present.
+        text = re.sub(r"^```(?:json)?\\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\\s*```$", "", text).strip()
+
+        decoder = json.JSONDecoder()
+        # Claude may occasionally add a short preamble. Decode from the first
+        # valid JSON object rather than requiring the entire response to be JSON.
+        for index, char in enumerate(text):
+            if char != "{":
+                continue
+            try:
+                value, _end = decoder.raw_decode(text[index:])
+            except json.JSONDecodeError:
+                continue
+            if isinstance(value, dict):
+                return value
+        return None
+
     def investigate(self, campaign_id: str) -> dict[str, Any]:
         if not campaign_id or len(campaign_id) > 128:
             raise ValueError("A valid campaign_id is required.")
