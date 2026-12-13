@@ -195,7 +195,9 @@ export default function App() {
       const saved = sessionStorage.getItem("rn_selected_investigation");
       const parsed = saved ? JSON.parse(saved) : null;
       const requestedId = new URLSearchParams(window.location.search).get("riskId");
-      return parsed && requestedId && String(parsed.id) === requestedId ? parsed : null;
+      // Keep the last selected investigation available across route changes and
+      // browser reloads. A different selection overwrites this value explicitly.
+      return parsed && (!requestedId || String(parsed.id) === requestedId) ? parsed : null;
     } catch { return null; }
   });
   const [simulatorRecommendation, setSimulatorRecommendation] = useState<any>(() => {
@@ -418,14 +420,13 @@ useEffect(() => {
     if (!activeRisk) {
       try { activeRisk = JSON.parse(sessionStorage.getItem("rn_selected_investigation") || "null"); } catch { activeRisk = null; }
     }
-    if (activeRisk && (label === "AI Investigations" || label === "Recommendation Simulator")) {
+    // Navigation must never clear the selected campaign/SKU investigation.
+    // The investigation component may unmount between pages, but its context and
+    // completed report remain cached until the user selects another SKU/campaign.
+    if (activeRisk) {
       url.searchParams.set("riskId", String(activeRisk.id ?? ""));
       url.searchParams.set("sku", String(activeRisk.sku ?? ""));
-    } else {
-      url.searchParams.delete("riskId");
-      url.searchParams.delete("sku");
-      setInvestigationRisk(null);
-      sessionStorage.removeItem("rn_selected_investigation");
+      try { sessionStorage.setItem("rn_selected_investigation", JSON.stringify(activeRisk)); } catch { /* best effort */ }
     }
     window.history.replaceState({}, "", url.toString());
   };
