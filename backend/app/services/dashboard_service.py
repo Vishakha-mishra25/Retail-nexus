@@ -32,7 +32,7 @@ class DashboardService:
             # rather than opening 14 connections one after another.
             jobs = {
                 "summary": (schema, "business_kpi_summary", 1, True),
-                "sales": (schema, "sales_performance", 100, True),
+                "sales": (schema, "sales_performance", 20000, True),
                 "inventory": (schema, "inventory_risk", 2500, True),
                 "purchase_orders": (schema, "purchase_order_analytics", 1000, True),
                 "products": (schema, "product_performance", 100, True),

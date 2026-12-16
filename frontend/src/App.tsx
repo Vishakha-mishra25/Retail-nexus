@@ -1,4 +1,4 @@
-import { FormEvent, Suspense, lazy, useEffect, useState } from "react";
+import { FormEvent, Suspense, lazy, useEffect, useMemo, useState } from "react";
 import "./styles.css";
 import { formatCompactUSD } from "./currency";
 
@@ -65,21 +65,62 @@ function Metric({ label, value, note, icon, tone = "teal", tag, onDoubleClick }:
 }
 
 function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
-  const grouped = new Map<string, { revenue: number; profit: number }>();
-  for (const row of rows || []) {
-    const date = String(row.sale_date ?? row.date ?? row.period_start ?? row.week_start ?? row.period ?? "");
-    if (!date) continue;
-    const current = grouped.get(date) ?? { revenue: 0, profit: 0 };
-    current.revenue += Number(row.total_revenue ?? row.revenue ?? 0) || 0;
-    current.profit += Number(row.gross_profit ?? 0) || 0;
-    grouped.set(date, current);
-  }
-  const data = [...grouped.entries()]
-    .sort(([a], [b]) => a.localeCompare(b))
-    .slice(-10)
-    .map(([date, values]) => ({ date, ...values }));
+  const allRows = useMemo(() => {
+    const grouped = new Map<string, { revenue: number; profit: number }>();
+    for (const row of rows || []) {
+      const date = String(row.sale_date ?? row.date ?? row.period_start ?? row.week_start ?? row.period ?? "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) continue;
+      const current = grouped.get(date) ?? { revenue: 0, profit: 0 };
+      current.revenue += Number(row.total_revenue ?? row.revenue ?? 0) || 0;
+      current.profit += Number(row.gross_profit ?? 0) || 0;
+      grouped.set(date, current);
+    }
+    return [...grouped.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([date, values]) => ({ date, ...values }));
+  }, [rows]);
 
-  if (!data.length) return <div className="empty-state">Sales trend is not available for the selected period.</div>;
+  const toInputDate = (date: Date) => `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-${String(date.getDate()).padStart(2,"0")}`;
+  const latestDate = allRows.length ? allRows[allRows.length - 1].date : toInputDate(new Date());
+  const earliestDate = allRows.length ? allRows[0].date : latestDate;
+  const [range, setRange] = useState("3m");
+  const [granularity, setGranularity] = useState("day");
+  const [customStart, setCustomStart] = useState("");
+  const [customEnd, setCustomEnd] = useState("");
+
+  const rangeStart = (() => {
+    if (range === "all") return earliestDate;
+    if (range === "custom") return customStart || earliestDate;
+    const end = new Date(`${latestDate}T12:00:00`);
+    const start = new Date(end);
+    if (range === "30d") start.setDate(start.getDate() - 29);
+    else if (range === "3m") start.setMonth(start.getMonth() - 3);
+    else if (range === "6m") start.setMonth(start.getMonth() - 6);
+    else if (range === "12m") start.setFullYear(start.getFullYear() - 1);
+    return toInputDate(start);
+  })();
+  const rangeEnd = range === "custom" ? (customEnd || latestDate) : latestDate;
+  const selectedRows = allRows.filter(row => row.date >= rangeStart && row.date <= rangeEnd);
+
+  const data = (() => {
+    const buckets = new Map<string, { revenue: number; profit: number }>();
+    for (const row of selectedRows) {
+      const date = new Date(`${row.date}T12:00:00`);
+      let key = row.date;
+      if (granularity === "month") key = `${date.getFullYear()}-${String(date.getMonth()+1).padStart(2,"0")}-01`;
+      if (granularity === "week") {
+        const monday = new Date(date);
+        monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
+        key = toInputDate(monday);
+      }
+      const bucket = buckets.get(key) ?? { revenue: 0, profit: 0 };
+      bucket.revenue += row.revenue;
+      bucket.profit += row.profit;
+      buckets.set(key, bucket);
+    }
+    return [...buckets.entries()].sort(([a],[b]) => a.localeCompare(b)).map(([date, values]) => ({date, ...values}));
+  })();
+
+  if (!allRows.length) return <div className="empty-state">Sales trend is not available in the connected sales data.</div>;
+  if (!data.length) return <div className="empty-state">No sales records are available in this date range. Choose another period.</div>;
 
   const maxValue = Math.max(...data.flatMap(d => [d.revenue, d.profit]), 1);
   const left = 76, right = 690, top = 42, bottom = 220;
@@ -87,24 +128,44 @@ function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
   const yFor = (value: number) => bottom - (Math.max(0, value) / maxValue) * (bottom - top);
   const points = data.map((d, i) => ({ ...d, x: xFor(i), revenueY: yFor(d.revenue), profitY: yFor(d.profit) }));
   const profitPath = points.map((p, i) => `${i === 0 ? "M" : "L"} ${p.x} ${p.profitY}`).join(" ");
+  const barWidth = Math.min(24, Math.max(2, 560 / data.length));
+  const labelEvery = Math.max(1, Math.ceil(data.length / 10));
+  const displayDate = (value: string) => {
+    const date = new Date(`${value}T12:00:00`);
+    return granularity === "month" ? date.toLocaleDateString("en-US", {month:"short", year:"2-digit"}) :
+      date.toLocaleDateString("en-US", {month:"short", day:"numeric"});
+  };
 
-  return <div className="chart-wrap">
-    <div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross profit</span></div>
-    <svg viewBox="0 0 720 270" role="img" aria-label="Revenue and gross profit by sales period">
-      {[0, 0.25, 0.5, 0.75, 1].map((fraction, i) => {
-        const yy = bottom - fraction * (bottom - top);
-        return <g key={i}>
-          <line x1="65" y1={yy} x2="690" y2={yy} className="grid-line"/>
-          <text x="54" y={yy + 4} textAnchor="end" className="axis-label">{formatCompactCurrency(maxValue * fraction)}</text>
-        </g>;
-      })}
-      {points.map((p, i) => <g key={p.date}>
-        <rect x={p.x - 12} y={p.revenueY} width="24" height={Math.max(1, bottom - p.revenueY)} rx="4" className="bar"/>
-        <text x={p.x} y="249" textAnchor="middle" className="axis-label">{p.date.slice(5, 10)}</text>
-      </g>)}
-      <path d={profitPath} className="profit-line"/>
-      {points.map(p => <circle key={`profit-${p.date}`} cx={p.x} cy={p.profitY} r="4.5" className="profit-point"/> )}
-    </svg>
+  return <div className="trend-chart-content">
+    <div className="trend-controls" aria-label="Revenue trend filters">
+      <div className="trend-range-buttons">
+        {[ ["30d","30 days"], ["3m","3 months"], ["6m","6 months"], ["12m","12 months"], ["all","All time"], ["custom","Custom"] ].map(([value,label]) =>
+          <button key={value} type="button" className={range === value ? "selected" : ""} onClick={() => setRange(value)}>{label}</button>)}
+      </div>
+      <div className="trend-custom-controls">
+        {range === "custom" && <>
+          <label>From <input type="date" min={earliestDate} max={latestDate} value={customStart || earliestDate} onChange={e => setCustomStart(e.target.value)} /></label>
+          <label>To <input type="date" min={customStart || earliestDate} max={latestDate} value={customEnd || latestDate} onChange={e => setCustomEnd(e.target.value)} /></label>
+        </>}
+        <label>View by <select value={granularity} onChange={e => setGranularity(e.target.value)}><option value="day">Day</option><option value="week">Week</option><option value="month">Month</option></select></label>
+      </div>
+    </div>
+    <div className="trend-period-caption">Showing {displayDate(data[0].date)} – {displayDate(data[data.length-1].date)} · {data.length} {granularity === "day" ? "days" : granularity === "week" ? "weeks" : "months"} · available history: {displayDate(earliestDate)} – {displayDate(latestDate)}</div>
+    <div className="chart-wrap">
+      <div className="chart-legend"><span><i className="legend-revenue"/>Revenue</span><span><i className="legend-profit"/>Gross profit</span></div>
+      <svg viewBox="0 0 720 270" role="img" aria-label={`Revenue and gross profit from ${rangeStart} to ${rangeEnd}, grouped by ${granularity}`}>
+        {[0, 0.25, 0.5, 0.75, 1].map((fraction, i) => {
+          const yy = bottom - fraction * (bottom - top);
+          return <g key={i}><line x1="65" y1={yy} x2="690" y2={yy} className="grid-line"/><text x="54" y={yy + 4} textAnchor="end" className="axis-label">{formatCompactCurrency(maxValue * fraction)}</text></g>;
+        })}
+        {points.map((p, i) => <g key={p.date}>
+          <rect x={p.x - barWidth/2} y={p.revenueY} width={barWidth} height={Math.max(1, bottom - p.revenueY)} rx="3" className="bar"/>
+          {i % labelEvery === 0 && <text x={p.x} y="249" textAnchor="middle" className="axis-label">{displayDate(p.date)}</text>}
+        </g>)}
+        <path d={profitPath} className="profit-line"/>
+        {points.map(p => <circle key={`profit-${p.date}`} cx={p.x} cy={p.profitY} r={data.length > 90 ? 2 : 4.5} className="profit-point"/>)}
+      </svg>
+    </div>
   </div>;
 }
 
@@ -186,8 +247,6 @@ export default function App() {
   });
   const [copilotOpen, setCopilotOpen] = useState(false);
   const [query, setQuery] = useState("");
-  const [range, setRange] = useState("Nov 15 – Dec 14, 2026");
-  const [showRange, setShowRange] = useState(false);
   const [severity, setSeverity] = useState("ALL");
   const [selectedRisk, setSelectedRisk] = useState<Risk | null>(null);
   const [investigationRisk, setInvestigationRisk] = useState<any>(() => {
@@ -450,10 +509,6 @@ useEffect(() => {
       <header className="topbar">
         <div className="search-box"><span>⌕</span><input aria-label="Search SKUs, campaigns, or risk IDs" value={query} onChange={e => setQuery(e.target.value)} placeholder="Search SKUs, campaigns, or risk IDs..."/>{query && <button onClick={() => setQuery("")}>×</button>}</div>
         <div className="top-actions">
-          <div className="range-wrap"><button className="date-button" onClick={() => setShowRange(!showRange)}>▦ <span>{range}</span><b>⌄</b></button>
-            {showRange && <div className="range-menu">{["Nov 15 – Dec 14, 2026","Last 7 days","Last 30 days","Q4 2026"].map(x => <button key={x} onClick={() => {setRange(x);setShowRange(false);}}>{x}</button>)}</div>}
-          </div>
-          <button className="notification" aria-label="Notifications" onClick={() => setNotice("You have 8 active business risks requiring review.")}>♧<i/></button>
           <div className="profile-menu-wrap">
             <button className="profile profile-trigger" type="button" aria-expanded={profileOpen} onClick={() => setProfileOpen(v => !v)}>
               <span>{(authUser.full_name || authUser.email).split(/\s+/).map(part => part[0]).slice(0,2).join("").toUpperCase()}</span>
@@ -495,7 +550,7 @@ useEffect(() => {
 
           <section className="analytics-grid">
             <article className="panel trend-panel">
-              <div className="panel-heading"><div><h2>Revenue & Gross Profit Trend</h2><p>Latest available sales periods · values shown on a shared currency scale</p></div></div>
+              <div className="panel-heading"><div><h2>Revenue & Gross Profit Trend</h2><p>Choose a time period and view daily, weekly or monthly performance</p></div></div>
               <RevenueChart rows={dashboardData?.sales_performance ?? []}/>
             </article>
             <div className="right-stack">
