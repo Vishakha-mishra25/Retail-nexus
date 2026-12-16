@@ -12,7 +12,7 @@ class DashboardService:
     _cache_lock = Lock()
     _cached_payload: dict[str, Any] | None = None
     _cached_at = 0.0
-    _cache_ttl_seconds = 2 * 60 * 60
+    _cache_ttl_seconds = 60
 
     def __init__(self, repository: CatalogRepository | None = None):
         self.repository = repository or CatalogRepository()
@@ -21,7 +21,8 @@ class DashboardService:
         # Avoid repeating the same expensive warehouse reads on every page refresh.
         with self._cache_lock:
             if (
-                self.__class__._cached_payload is not None
+                not force_refresh
+                and self.__class__._cached_payload is not None
                 and monotonic() - self.__class__._cached_at < self._cache_ttl_seconds
             ):
                 return self.__class__._cached_payload
@@ -64,8 +65,16 @@ class DashboardService:
 
             summary_rows = rows["summary"]
             summary = summary_rows[0] if summary_rows else {}
+            inventory_dates = [
+                str(row.get("as_of_date") or row.get("snapshot_date") or "")[:10]
+                for row in [*rows["inventory"], *rows["sim_inventory"]]
+                if row.get("as_of_date") or row.get("snapshot_date")
+            ]
+            inventory_snapshot_as_of = max(inventory_dates) if inventory_dates else None
+
             payload = {
                 "data_environment": "DATABRICKS_DEMO_GOLD",
+                "inventory_snapshot_as_of": inventory_snapshot_as_of,
                 "summary": summary,
                 "sales_performance": rows["sales"],
                 "inventory_risks": rows["inventory"],

@@ -1,6 +1,7 @@
 import { FormEvent, Suspense, lazy, useEffect, useMemo, useState } from "react";
 import "./styles.css";
-import { formatCompactUSD } from "./currency";
+import { formatCompactUSD, formatUSD } from "./currency";
+import { buildCampaignPortfolio, getCampaignStatusCounts } from "./campaignLifecycle";
 
 const PromotionPlanner = lazy(() => import("./PromotionPlanner"));
 const PromotionRiskCentre = lazy(() => import("./PromotionRiskCentre"));
@@ -159,11 +160,12 @@ function RevenueChart({ rows }: { rows: Record<string, any>[] }) {
           return <g key={i}><line x1="65" y1={yy} x2="690" y2={yy} className="grid-line"/><text x="54" y={yy + 4} textAnchor="end" className="axis-label">{formatCompactCurrency(maxValue * fraction)}</text></g>;
         })}
         {points.map((p, i) => <g key={p.date}>
+          <title>{`${displayDate(p.date)}\\nRevenue: ${formatUSD(p.revenue)}\\nGross profit: ${formatUSD(p.profit)}`}</title>
           <rect x={p.x - barWidth/2} y={p.revenueY} width={barWidth} height={Math.max(1, bottom - p.revenueY)} rx="3" className="bar"/>
           {i % labelEvery === 0 && <text x={p.x} y="249" textAnchor="middle" className="axis-label">{displayDate(p.date)}</text>}
         </g>)}
         <path d={profitPath} className="profit-line"/>
-        {points.map(p => <circle key={`profit-${p.date}`} cx={p.x} cy={p.profitY} r={data.length > 90 ? 2 : 4.5} className="profit-point"/>)}
+        {points.map(p => <circle key={`profit-${p.date}`} cx={p.x} cy={p.profitY} r={data.length > 90 ? 2 : 4.5} className="profit-point"><title>{`${displayDate(p.date)} · Gross profit: ${formatUSD(p.profit)}`}</title></circle>)}
       </svg>
     </div>
   </div>;
@@ -233,6 +235,7 @@ export type DashboardOverview = {
   marketing_campaign_plan_sim?: Record<string, any>[];
   campaign_risk_analysis?: Record<string, any>[];
   campaign_recommendations?: Record<string, any>[];
+  inventory_snapshot_as_of?: string | null;
 };
 
 export default function App() {
@@ -382,22 +385,10 @@ useEffect(() => {
   const campaignRecommendationRows: any[] = dashboardData?.campaign_recommendations ?? [];
   const campaignPlanRows: any[] = dashboardData?.marketing_campaign_plan_sim ?? [];
   const originalCampaignRows: any[] = dashboardData?.marketing_campaign_plan ?? [];
-  const campaignPortfolioRows: any[] = (() => {
-    const byId = new Map<string, any>();
-    for (const row of [...originalCampaignRows, ...campaignPlanRows]) {
-      const id = String(row.campaign_id ?? "").trim();
-      if (id) byId.set(id, { ...(byId.get(id) ?? {}), ...row });
-    }
-    return [...byId.values()];
-  })();
-
-  const campaignStatusCounts = campaignPortfolioRows.reduce((counts: Record<string, number>, row: any) => {
-    const status = String(row.campaign_status ?? row.status ?? "PLANNED").toUpperCase();
-    const normalized = status === "COMPLETED" ? "COMPLETED" :
-      status === "IN_PROGRESS" || status === "ACTIVE" ? "IN_PROGRESS" : "PLANNED";
-    counts[normalized] = (counts[normalized] ?? 0) + 1;
-    return counts;
-  }, { COMPLETED: 0, IN_PROGRESS: 0, PLANNED: 0 });
+  // Shared portfolio and lifecycle logic: the same 84 unique campaign IDs and
+  // the same demo as-of date are used by the Executive KPI and Campaign Calendar.
+  const campaignPortfolioRows = buildCampaignPortfolio(originalCampaignRows, campaignPlanRows);
+  const campaignStatusCounts = getCampaignStatusCounts(campaignPortfolioRows);
 
   const skuStoreKey = (sku: unknown, store: unknown) =>
     `${String(sku ?? "").trim().toLowerCase()}::${String(store ?? "").trim().toLowerCase()}`;
