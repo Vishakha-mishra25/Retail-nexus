@@ -8,7 +8,7 @@ class FakeRepository:
         self.inventory = inventory if inventory is not None else [{
             "sku": "SKU-4001",
             "store_id": "STORE001",
-            "store_name": "Retail Nexus Delhi",
+            "store_name": "Retail Nexus New York",
             "stock_quantity": 152,
             "inventory_risk_level": "LOW",
             "as_of_date": (date.today() - timedelta(days=3)).isoformat(),
@@ -89,3 +89,9 @@ def test_real_stock_shortfall_remains_at_risk():
     assert result["decision"] == "AT_RISK"
     assert result["can_create"] is False
     assert any(risk["type"] == "STOCK_SHORTFALL" for risk in result["risks"])
+
+
+def test_us_demo_store_label_is_used_without_changing_store_id():
+    result = PromotionPlanningService(FakeRepository()).evaluate(payload())
+    assert result["store_id"] == "STORE001"
+    assert result["store_name"] == "Retail Nexus New York"

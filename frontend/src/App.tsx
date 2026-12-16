@@ -195,9 +195,7 @@ export default function App() {
       const saved = sessionStorage.getItem("rn_selected_investigation");
       const parsed = saved ? JSON.parse(saved) : null;
       const requestedId = new URLSearchParams(window.location.search).get("riskId");
-      // Keep the last selected investigation available across route changes and
-      // browser reloads. A different selection overwrites this value explicitly.
-      return parsed && (!requestedId || String(parsed.id) === requestedId) ? parsed : null;
+      return parsed && requestedId && String(parsed.id) === requestedId ? parsed : null;
     } catch { return null; }
   });
   const [simulatorRecommendation, setSimulatorRecommendation] = useState<any>(() => {
@@ -420,13 +418,14 @@ useEffect(() => {
     if (!activeRisk) {
       try { activeRisk = JSON.parse(sessionStorage.getItem("rn_selected_investigation") || "null"); } catch { activeRisk = null; }
     }
-    // Navigation must never clear the selected campaign/SKU investigation.
-    // The investigation component may unmount between pages, but its context and
-    // completed report remain cached until the user selects another SKU/campaign.
-    if (activeRisk) {
+    if (activeRisk && (label === "AI Investigations" || label === "Recommendation Simulator")) {
       url.searchParams.set("riskId", String(activeRisk.id ?? ""));
       url.searchParams.set("sku", String(activeRisk.sku ?? ""));
-      try { sessionStorage.setItem("rn_selected_investigation", JSON.stringify(activeRisk)); } catch { /* best effort */ }
+    } else {
+      url.searchParams.delete("riskId");
+      url.searchParams.delete("sku");
+      setInvestigationRisk(null);
+      sessionStorage.removeItem("rn_selected_investigation");
     }
     window.history.replaceState({}, "", url.toString());
   };
@@ -470,7 +469,7 @@ useEffect(() => {
 
       <main className="content">
         <Suspense fallback={<section className="panel empty-state">Loading workspace module…</section>}>
-        {activeNav === "Promotion Planner" ? <PromotionPlanner onNavigate={go} dashboardData={dashboardData} authToken={authToken}/> : activeNav === "Promotion Risk Centre" ? <PromotionRiskCentre query={query} onNavigate={go} dashboardData={dashboardData} onSelectRisk={selectInvestigationRisk}/> : activeNav === "AI Investigations" ? <AIInvestigation onNavigate={go} onSimulate={(payload) => { setSimulatorRecommendation(payload); try { sessionStorage.setItem("rn_simulator_recommendation", JSON.stringify(payload)); } catch { /* best effort */ } go("Recommendation Simulator"); }} risk={investigationRisk} authToken={authToken}/> : activeNav === "Recommendation Simulator" ? <RecommendationSimulator onNavigate={go} dashboardData={dashboardData} selectedSku={investigationRisk?.sku} riskContext={investigationRisk} recommendation={simulatorRecommendation} authToken={authToken}/> : activeNav === "Campaign Calendar" ? <CampaignCalendar onNavigate={go} dashboardData={dashboardData} onInvestigateCampaign={(campaign:any) => { const selected = { id: campaign.id, campaign_id: campaign.id, sku: campaign.sku, product: campaign.name, title: campaign.name, campaign: campaign.store, store_id: campaign.store, severity: campaign.riskLevel === "—" ? "REVIEW" : campaign.riskLevel, raw: { campaign_id: campaign.id, product_id: campaign.sku, store_id: campaign.store, campaign_name: campaign.name, planned_quantity: campaign.quantity, planned_discount_pct: campaign.discount, planned_start_date: campaign.start, planned_end_date: campaign.end, stock_quantity: campaign.stock, snapshot_date: campaign.evidenceDate } }; setInvestigationRisk(selected); try { sessionStorage.setItem("rn_selected_investigation", JSON.stringify(selected)); } catch { /* best effort */ } go("AI Investigations"); }}/> : activeNav === "Agent Control Room" ? <AgentWorkspace/> : activeNav !== "Executive Command Centre" ? <section className="module-placeholder">
+        {activeNav === "Promotion Planner" ? <PromotionPlanner onNavigate={go} dashboardData={dashboardData} authToken={authToken}/> : activeNav === "Promotion Risk Centre" ? <PromotionRiskCentre query={query} onNavigate={go} dashboardData={dashboardData} onSelectRisk={selectInvestigationRisk}/> : activeNav === "AI Investigations" ? <AIInvestigation onNavigate={go} onSimulate={(payload) => { setSimulatorRecommendation(payload); try { sessionStorage.setItem("rn_simulator_recommendation", JSON.stringify(payload)); } catch { /* best effort */ } go("Recommendation Simulator"); }} risk={investigationRisk} authToken={authToken}/> : activeNav === "Recommendation Simulator" ? <RecommendationSimulator onNavigate={go} dashboardData={dashboardData} selectedSku={investigationRisk?.sku} riskContext={investigationRisk} recommendation={simulatorRecommendation} authToken={authToken}/> : activeNav === "Campaign Calendar" ? <CampaignCalendar onNavigate={go} dashboardData={dashboardData}/> : activeNav === "Agent Control Room" ? <AgentWorkspace/> : activeNav !== "Executive Command Centre" ? <section className="module-placeholder">
           <span className="eyebrow">RETAIL NEXUS AI · WORKSPACE</span><h1>{activeNav}</h1>
           <p>This module will be implemented next, using the same approved Stitch design system.</p>
           <button className="primary-button" onClick={() => go("Executive Command Centre")}>← Back to Executive Command Centre</button>

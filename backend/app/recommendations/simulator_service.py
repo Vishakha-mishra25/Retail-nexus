@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from backend.app.data_access.catalog_repository import CatalogRepository
+from backend.app.services.store_locations import store_location
 
 
 class RecommendationSimulatorService:
@@ -114,10 +115,13 @@ class RecommendationSimulatorService:
             for row in store_rows:
                 store = self._get(row, "store_id", "store_code", "location_id")
                 if store is not None:
-                    store_options.setdefault(
-                        str(store),
-                        str(self._get(row, "store_name", "location_name") or store),
-                    )
+                    store_key = str(store)
+                    location = store_location(store_key, {
+                        "store_name": self._get(row, "store_name", "location_name"),
+                        "city": self._get(row, "city"),
+                        "region": self._get(row, "region", "state"),
+                    })
+                    store_options[store_key] = location["store_name"]
 
         # Campaign risk analysis is the joined campaign-level source of truth
         # for planned demand, projected stock, supplier enrichment and PO ETA.

@@ -98,32 +98,6 @@ class DatabricksAdapter:
                 names = [item[0] for item in cursor.description]
                 return [dict(zip(names, row)) for row in cursor.fetchall()]
 
-    def get_table_rows_by_column(
-        self, schema: str, table: str, column: str, value: str, limit: int = 1000
-    ) -> list[dict[str, Any]]:
-        """Read rows using a validated table/column and a bound value."""
-        schema = self._schema(schema)
-        table = self._validate_identifier(table, "table name")
-        column = self._validate_identifier(column, "column name")
-        if not value or not value.strip():
-            raise ValueError("Filter value is required.")
-        if not 1 <= limit <= 2000:
-            raise ValueError("Row limit must be between 1 and 2000.")
-        qualified = f"`{self.catalog}`.`{schema}`.`{table}`"
-        with open_databricks_connection(self.settings) as connection:
-            with connection.cursor() as cursor:
-                cursor.execute(f"SELECT * FROM {qualified} LIMIT 0")
-                available = {str(item[0]).casefold(): str(item[0]) for item in (cursor.description or [])}
-                actual_column = available.get(column.casefold())
-                if not actual_column:
-                    return []
-                cursor.execute(
-                    f"SELECT * FROM {qualified} WHERE LOWER(CAST(`{actual_column}` AS STRING)) = LOWER(:value) LIMIT {int(limit)}",
-                    {"value": value.strip()},
-                )
-                names = [item[0] for item in cursor.description]
-                return [dict(zip(names, row)) for row in cursor.fetchall()]
-
     def get_simulator_rows(
         self,
         schema: str,

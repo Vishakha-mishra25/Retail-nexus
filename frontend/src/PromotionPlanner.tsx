@@ -56,7 +56,7 @@ export default function PromotionPlanner({ onNavigate, dashboardData, authToken 
   useEffect(() => {
     const controller = new AbortController();
     async function loadOptions() {
-      const cached = readWorkspaceCache<{ products?: ProductOption[]; stores?: StoreOption[] }>("promotion-options");
+      const cached = readWorkspaceCache<{ products?: ProductOption[]; stores?: StoreOption[] }>("promotion-options-us-locations-v1");
       if (cached) {
         setProducts(cached.products ?? []);
         setStores(cached.stores ?? []);
@@ -73,7 +73,7 @@ export default function PromotionPlanner({ onNavigate, dashboardData, authToken 
         const body = await response.json();
         if (!response.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Could not load promotion options.");
         setProducts(body.products ?? []); setStores(body.stores ?? []);
-        writeWorkspaceCache("promotion-options", body);
+        writeWorkspaceCache("promotion-options-us-locations-v1", body);
         if (body.products?.length) setSku((current: string) => current || body.products[0].sku);
         if (body.stores?.length) setStoreId((current: string) => current || body.stores[0].store_id);
       } catch (e) {

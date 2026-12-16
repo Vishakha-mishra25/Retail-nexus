@@ -6,6 +6,7 @@ from typing import Any
 from uuid import uuid4
 
 from backend.app.data_access.catalog_repository import CatalogRepository
+from backend.app.services.store_locations import store_location
 
 
 def _s(value: Any) -> str:
@@ -50,16 +51,19 @@ class PromotionPlanningService:
                 "selling_price": _n(p, "selling_price"),
                 "unit_cost": _n(p, "unit_cost"),
             })
-        stores = sorted({
-            (_s(r.get("store_id")), _s(r.get("store_name")), _s(r.get("city")), _s(r.get("region")))
-            for r in inventory if _s(r.get("store_id"))
-        })
+        stores_by_id = {}
+        for row in inventory:
+            store_id = _s(row.get("store_id"))
+            if not store_id:
+                continue
+            stores_by_id[store_id] = {
+                "store_id": store_id,
+                **store_location(store_id, row),
+            }
+        stores = [stores_by_id[key] for key in sorted(stores_by_id)]
         return {
             "products": product_options,
-            "stores": [
-                {"store_id": sid, "store_name": name, "city": city, "region": region}
-                for sid, name, city, region in stores
-            ],
+            "stores": stores,
         }
 
     def _evidence(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -218,7 +222,7 @@ class PromotionPlanningService:
             "product_id": _s(product.get("product_id")),
             "product_name": _s(product.get("product_name")) or sku,
             "store_id": store_id,
-            "store_name": _s((inventory or {}).get("store_name")),
+            "store_name": store_location(store_id, inventory or {}).get("store_name"),
             "start_date": start.isoformat(),
             "end_date": end.isoformat(),
             "planned_quantity": quantity,

@@ -76,20 +76,6 @@ class CatalogRepository:
             )
         ][:limit]
 
-    def get_table_rows_by_column(
-        self, schema: str, table: str, column: str, value: str, limit: int = 1000
-    ) -> list[dict[str, Any]]:
-        schema = self._validate_schema(schema)
-        table = self._validate_table(table)
-        if not column or not column.replace("_", "").isalnum():
-            raise ValueError("Invalid column name.")
-        if not 1 <= limit <= 2000:
-            raise ValueError("Row limit must be between 1 and 2000.")
-        reader = getattr(self.adapter, "get_table_rows_by_column", None)
-        if not callable(reader):
-            raise RuntimeError("Configured warehouse does not support filtered campaign reads.")
-        return reader(schema, table, column, value, limit)
-
     def get_simulator_rows(
         self,
         schema: str,

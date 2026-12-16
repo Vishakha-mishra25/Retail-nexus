@@ -19,11 +19,6 @@ class WarehouseAdapter(Protocol):
     ) -> list[dict[str, Any]]:
         ...
 
-    def get_table_rows_by_column(
-        self, schema: str, table: str, column: str, value: str, limit: int = 1000
-    ) -> list[dict[str, Any]]:
-        ...
-
     def get_table_rows_by_sku(
         self, schema: str, table: str, sku: str, limit: int = 100
     ) -> list[dict[str, Any]]:
