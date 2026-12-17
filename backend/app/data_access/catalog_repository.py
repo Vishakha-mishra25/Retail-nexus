@@ -126,16 +126,30 @@ class CatalogRepository:
         query_method = getattr(self.adapter, "get_simulator_rows", None)
         if callable(query_method):
             return query_method(schema, table, sku.strip(), store_id, limit)
-        # Safe compatibility fallback: only exact SKU matches are returned.
+        # Safe compatibility fallback: use the same single canonical SKU key
+        # as the Databricks adapter. OR-ing identifier columns can match a
+        # different SKU when product_id and sku_id belong to different domains.
         rows = self.get_table_preview(schema, table, min(limit, 100))
-        keys = ("sku", "sku_id", "product_sku", "product_id", "item_sku")
+        keys = ("sku_id", "sku", "product_sku", "item_sku", "product_id")
         target = sku.strip().casefold()
-        matched = [
-            row for row in rows
-            if any(row.get(key) is not None and str(row.get(key)).strip().casefold() == target for key in keys)
-        ]
-        if store_id:
-            matched = [row for row in matched if str(row.get("store_id", "")).strip().casefold() == store_id.strip().casefold()]
+        matched = []
+        for row in rows:
+            row_sku = next(
+                (str(row[key]).strip() for key in keys
+                 if row.get(key) is not None and str(row[key]).strip()),
+                None,
+            )
+            if row_sku is None or row_sku.casefold() != target:
+                continue
+            if store_id:
+                row_store = next(
+                    (str(row[key]).strip() for key in ("store_id", "store_code", "location_id")
+                     if row.get(key) is not None and str(row[key]).strip()),
+                    None,
+                )
+                if row_store is None or row_store.casefold() != store_id.strip().casefold():
+                    continue
+            matched.append(row)
         return matched[:limit]
 
     def get_decisions(
