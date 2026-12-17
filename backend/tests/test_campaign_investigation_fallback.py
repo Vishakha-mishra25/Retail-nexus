@@ -143,3 +143,30 @@ def test_reconciliation_hold_gate_overrides_model_recommendation():
     assert "HOLD campaign approval" in result["ai_investigation"]["recommended_action"]
     assert result["ai_investigation"]["priority"] == "HIGH"
     assert result["evidence"]["evidence_classification"]["calculated_estimates"]
+
+
+
+def test_scope_validation_accepts_matching_sku_alias_when_surrogate_alias_differs():
+    rows = [{
+        "sku_id": "SKU01980",
+        "sku": "SKU01549",
+        "store_id": "STORE003",
+        "stock_quantity": 160,
+    }]
+    validated = CampaignInvestigationService._validate_scope(
+        rows, "SKU01549", "STORE003", "bronze.sim_inventory"
+    )
+    assert validated == rows
+
+
+def test_scope_validation_still_rejects_rows_with_no_matching_sku_alias():
+    rows = [{
+        "sku_id": "SKU01980",
+        "sku": "SKU00502",
+        "store_id": "STORE003",
+    }]
+    import pytest
+    with pytest.raises(ValueError, match="scope validation failed"):
+        CampaignInvestigationService._validate_scope(
+            rows, "SKU01549", "STORE003", "bronze.sim_inventory"
+        )

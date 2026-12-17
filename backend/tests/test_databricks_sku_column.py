@@ -18,3 +18,12 @@ def test_product_id_is_only_a_legacy_fallback():
 
 def test_returns_none_when_no_sku_identifier_exists():
     assert DatabricksAdapter._select_sku_column({"store_id": "store_id"}) is None
+
+
+
+def test_query_uses_all_dedicated_sku_aliases_without_product_id_fallback():
+    import inspect
+    source = inspect.getsource(DatabricksAdapter.get_simulator_rows)
+    assert '("sku_id", "sku", "product_sku", "item_sku")' in source
+    assert "dedicated_sku_columns or" in source
+    assert "for column in sku_columns" in source

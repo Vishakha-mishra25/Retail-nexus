@@ -161,16 +161,25 @@ class DatabricksAdapter:
                     str(item[0]).casefold(): str(item[0])
                     for item in (cursor.description or [])
                 }
-                # A row can contain both a business product_id and a sellable SKU.
-                # OR-ing every identifier column mixes unrelated products. Use the
-                # first dedicated SKU column present; product_id is only a fallback
-                # for legacy tables that have no dedicated SKU field.
-                sku_column = self._select_sku_column(available)
-                if not sku_column:
+                # Some demo source tables carry multiple SKU aliases (sku_id,
+                # sku, product_sku, item_sku). These aliases are not always populated
+                # consistently, so match the requested SKU against any dedicated SKU
+                # alias. Never OR product_id into that predicate when a dedicated SKU
+                # column exists: product_id may be a different identifier domain.
+                dedicated_sku_columns = [
+                    available[key]
+                    for key in ("sku_id", "sku", "product_sku", "item_sku")
+                    if key in available
+                ]
+                sku_columns = dedicated_sku_columns or (
+                    [available["product_id"]] if "product_id" in available else []
+                )
+                if not sku_columns:
                     return []
 
                 conditions = [
-                    f"LOWER(TRIM(CAST(`{sku_column}` AS STRING))) = LOWER(:sku)"
+                    f"LOWER(TRIM(CAST(`{column}` AS STRING))) = LOWER(:sku)"
+                    for column in sku_columns
                 ]
                 parameters: dict[str, Any] = {"sku": sku.strip()}
                 store_column = next(

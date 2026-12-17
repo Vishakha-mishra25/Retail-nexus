@@ -53,19 +53,37 @@ class CampaignInvestigationService:
         return None
 
     @classmethod
+    def _row_sku_values(cls, row: dict[str, Any]) -> list[str]:
+        """Return all explicit SKU aliases; product_id is only a legacy fallback."""
+        dedicated = []
+        for key in ("sku_id", "sku", "product_sku", "item_sku"):
+            value = cls._row_value(row, key)
+            if value is not None:
+                dedicated.append(str(value).strip())
+        if dedicated:
+            return dedicated
+        legacy = cls._row_value(row, "product_id")
+        return [str(legacy).strip()] if legacy is not None else []
+
+    @classmethod
     def _row_sku(cls, row: dict[str, Any]) -> str:
-        value = cls._row_value(row, "sku_id", "sku", "product_sku", "item_sku", "product_id")
-        return str(value).strip() if value is not None else ""
+        values = cls._row_sku_values(row)
+        return next((value for value in values if value), "")
 
     @classmethod
     def _validate_scope(cls, rows: list[dict[str, Any]], sku: str, store: str, source: str) -> list[dict[str, Any]]:
-        """Fail closed if operational evidence is not explicitly for the selected SKU/store."""
+        """Fail closed unless at least one dedicated SKU alias and the store match."""
         mismatches = []
         for row in rows:
-            row_sku = cls._row_sku(row)
+            row_skus = cls._row_sku_values(row)
             row_store = cls._row_value(row, "store_id", "store_code", "location_id")
-            if row_sku.casefold() != sku.casefold() or row_store is None or str(row_store).strip().casefold() != store.casefold():
-                mismatches.append({"sku": row_sku or "UNVERIFIED", "store": str(row_store) if row_store is not None else "UNVERIFIED"})
+            sku_matches = any(value.casefold() == sku.casefold() for value in row_skus if value)
+            store_matches = row_store is not None and str(row_store).strip().casefold() == store.casefold()
+            if not sku_matches or not store_matches:
+                mismatches.append({
+                    "sku_values": row_skus or ["UNVERIFIED"],
+                    "store": str(row_store) if row_store is not None else "UNVERIFIED",
+                })
         if mismatches:
             raise ValueError(
                 f"Campaign evidence scope validation failed for {source}: expected SKU {sku} at store {store}; "
