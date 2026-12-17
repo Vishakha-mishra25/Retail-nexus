@@ -21,7 +21,6 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const [analysisResult,setAnalysisResult]=useState<any>(null);
   const [analysisSource,setAnalysisSource]=useState<string>("");
   const [validatedInventory,setValidatedInventory]=useState<any>(null);
-  const [investigationEvidence,setInvestigationEvidence]=useState<any>(null);
 
   const raw=risk?.raw??{};
   const sku=String(val(risk,["sku"],val(raw,["sku","product_id"],"—")));
@@ -32,54 +31,26 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const campaign=String(val(raw,["campaign_name","promotion_name"],val(risk,["campaign"],"—")));
   const severity=String(val(risk,["severity"],"—"));
   const stock=val(raw,["stock_quantity","available_stock","on_hand_quantity"]);
-  const campaignScenario = investigationEvidence?.calculated_scenario ?? {};
-  const shortage=val(campaignScenario,["campaign_units_at_risk_estimate","stock_shortfall_units"],val(raw,["projected_shortage_units","reorder_gap_units","shortage_quantity","stockout_quantity"],"0"));
+  const shortage=val(raw,["projected_shortage_units","reorder_gap_units","shortage_quantity","stockout_quantity"],"0");
   // Campaign exposure is the revenue value of the calculated unfulfilled units,
   // not the generic severity-weighted estimate used in the risk register.
   // Source prices are stored in INR; formatUSD converts them using currency.ts.
   const shortageUnits=Number(shortage);
-  const sellingPrice=Number(campaignScenario?.regular_price ?? raw?.selling_price);
-  const discountPct=Number(campaignScenario?.planned_discount_pct ?? raw?.planned_discount_pct);
-  const discountedUnitPrice=Number(campaignScenario?.discounted_price);
+  const sellingPrice=Number(raw?.selling_price);
+  const discountPct=Number(raw?.planned_discount_pct);
   const hasCampaignExposure=Number.isFinite(shortageUnits) && shortageUnits>0 &&
-    ((Number.isFinite(discountedUnitPrice) && discountedUnitPrice>0) ||
-      (Number.isFinite(sellingPrice) && sellingPrice>0 &&
-       Number.isFinite(discountPct) && discountPct>=0 && discountPct<100));
-  const validatedExposure = Number(campaignScenario?.campaign_revenue_at_risk_estimate);
-  const exposure=Number.isFinite(validatedExposure) && validatedExposure >= 0
-    ? validatedExposure
-    : hasCampaignExposure
-      ? (Number.isFinite(discountedUnitPrice) && discountedUnitPrice>0 ? shortageUnits*discountedUnitPrice : shortageUnits*sellingPrice*(1-discountPct/100))
-      : Number(risk?.exposure??raw?.revenue_exposure??raw?.order_value??0);
+    Number.isFinite(sellingPrice) && sellingPrice>0 &&
+    Number.isFinite(discountPct) && discountPct>=0 && discountPct<100;
+  const exposure=hasCampaignExposure
+    ? shortageUnits*sellingPrice*(1-discountPct/100)
+    : Number(risk?.exposure??raw?.revenue_exposure??raw?.order_value??0);
   const exposureBasis=hasCampaignExposure
-    ? `${shortageUnits.toLocaleString("en-US")} unfulfilled units × ${Number.isFinite(discountPct) ? `${discountPct}% campaign discount price` : "validated discounted unit price"}`
+    ? `${shortageUnits.toLocaleString("en-US")} unfulfilled units × ${discountPct}% campaign discount price`
     : "Based on the selected risk record";
   const coverage=val(raw,["coverage_days","stock_cover_days","days_of_cover","stock_coverage_percent"]);
-  const poSummary = investigationEvidence?.purchase_order_summary ?? {};
-  const poExamples: any[] = Array.isArray(poSummary.outstanding_po_examples) ? poSummary.outstanding_po_examples : [];
-  const poIds = [...new Set(poExamples.map(row => val(row, ["po_id", "purchase_order_id"], "")).filter(Boolean).map(String))];
-  const suppliers = [...new Set([
-    ...(Array.isArray(poSummary.supplier_names) ? poSummary.supplier_names : []),
-    ...poExamples.map(row => val(row, ["supplier", "supplier_name", "supplier_id"], "")),
-  ].filter(Boolean).map(String))];
-  const outstandingPoCount = Number(poSummary.outstanding_po_count ?? 0);
-  const poRowsReturned = Number(poSummary.rows_returned ?? 0);
-  const outstandingPoUnits = Number(poSummary.outstanding_units ?? 0);
-  const po = poIds.length
-    ? poIds.slice(0, 3).join(", ") + (poIds.length > 3 ? ` +${poIds.length - 3} more` : "")
-    : outstandingPoCount > 0 ? `${outstandingPoCount} outstanding PO${outstandingPoCount === 1 ? "" : "s"}`
-    : poRowsReturned > 0 ? "No outstanding PO" : String(val(raw, ["po_id", "purchase_order_id"], "PO evidence unavailable"));
-  const supplier = suppliers.length ? suppliers.join(", ") : outstandingPoCount > 0
-    ? "Supplier not supplied" : poRowsReturned > 0 ? "—" : String(val(raw, ["supplier_name", "supplier_id"], "Supplier data unavailable"));
-  const exampleEta = val(poExamples[0], ["expected_delivery_date", "expected_date", "delivery_date"], "");
-  const rawEta = val(raw, ["next_expected_delivery", "expected_delivery_date", "expected_date"], "");
-  const eta = String(
-    poSummary.earliest_expected_delivery_date || exampleEta || rawEta ||
-    (outstandingPoCount > 0 ? "ETA not supplied" : poRowsReturned > 0 ? "No pending delivery" : "ETA data unavailable")
-  );
-  const poEvidenceLabel = outstandingPoCount > 0
-    ? `${outstandingPoUnits.toLocaleString("en-IN")} units outstanding`
-    : poRowsReturned > 0 ? "No outstanding units" : "PO status not verified";
+  const po=String(val(raw,["po_id","purchase_order_id"],"No open PO"));
+  const supplier=String(val(raw,["supplier_name","supplier_id"]));
+  const eta=String(val(raw,["next_expected_delivery","expected_delivery_date","expected_date"],"No ETA scheduled"));
   const cause=String(val(risk,["cause"],"The connected source record does not provide a root-cause narrative."));
   const recommendation=String(val(risk,["next"],"Review the source evidence and validate an appropriate operational action."));
   const context=useMemo(()=>({risk_id:riskId,sku,product,campaign,severity,exposure,source_record:raw}),[riskId,sku,product,campaign,severity,exposure,raw]);
@@ -108,7 +79,6 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     setAnalysisResult(null);
     setAnalysisSource("");
     setValidatedInventory(null);
-    setInvestigationEvidence(null);
     setAgentRun(false);
     if (!risk || !sku || sku === "—" || !authToken) return;
     try {
@@ -119,7 +89,6 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       setAnalysisResult(cached.ai_investigation ?? null);
       setAnalysisSource(cached.analysis_source ?? "Saved investigation");
       setValidatedInventory(cached.validated_inventory ?? null);
-      setInvestigationEvidence(cached.investigation_evidence ?? null);
       setAgentRun(true);
     } catch { /* Ignore malformed or expired browser cache. */ }
   },[investigationKey, risk, sku, authToken]);
@@ -131,7 +100,6 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       let findingsRows: AgentFinding[] = [];
       let aiResult: any = null;
       let inventoryEvidence: any = null;
-      let campaignEvidence: any = null;
       let source = "SKU-scoped seven-agent analysis";
       if(campaignId){
         const response=await fetch(`${API_BASE}/api/v1/agents/campaign-investigation/${encodeURIComponent(campaignId)}`,{
@@ -139,7 +107,6 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
         });
         const data=await response.json();
         if(!response.ok)throw new Error(data.detail??`Campaign investigation API returned ${response.status}`);
-        campaignEvidence = data.evidence ?? null;
         inventoryEvidence = data.evidence?.inventory ?? null;
         findingsRows=(data.agent_findings??[]).map((f:any)=>({
           agent_id:f.agent_id,agent_name:f.agent_name,title:f.agent_name,
@@ -164,9 +131,9 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           .filter((f:any)=>String(f.sku??f.product_id??f.evidence?.source_record?.sku??f.evidence?.source_record?.product_id??f.evidence?.sku??"").toLowerCase()===sku.toLowerCase());
         source="SKU-scoped deterministic specialist analysis";
       }
-      const saved={findings:findingsRows,ai_investigation:aiResult,validated_inventory:inventoryEvidence,investigation_evidence:campaignEvidence,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
+      const saved={findings:findingsRows,ai_investigation:aiResult,validated_inventory:inventoryEvidence,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
       try{sessionStorage.setItem(investigationKey,JSON.stringify(saved));}catch{/* Cache is best-effort; current page state remains available. */}
-      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisSource(source);setValidatedInventory(inventoryEvidence);setInvestigationEvidence(campaignEvidence);setAgentRun(true);
+      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisSource(source);setValidatedInventory(inventoryEvidence);setAgentRun(true);
     }catch(e){setAgentError(e instanceof Error?e.message:"Unable to complete the investigation");}
     finally{setAgentLoading(false);}
   }
@@ -182,7 +149,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       .filter(f=>{const key=String(f.recommended_action).trim().toLowerCase();if(seen.has(key))return false;seen.add(key);return true;})
       .map((f,index)=>({step:index+1,agent_name:f.agent_name??f.agent_id??"Specialist agent",priority:f.priority??"MEDIUM",action:f.recommended_action,why:f.root_cause??f.business_risk??"See linked source evidence",business_risk:f.business_risk??"",evidence:f.evidence??{},requires_human_approval:true}));
   },[findings,aiRecommendedAction,analysisResult,severity,cause]);
-  const openSimulator=()=>{const chosen=bestFinding;onSimulate({id:chosen?.decision_id??riskId,title:risk?.title??chosen?.title??product,recommended_action:aiRecommendedAction||chosen?.recommended_action||recommendation,priority:analysisResult?.priority??chosen?.priority??severity,agent_name:"Seven-Agent Investigation",evidence:raw,investigation_evidence:investigationEvidence,findings,ai_investigation:analysisResult,remediation_plan:remediationPlan,sku,store_id:storeId,risk_id:riskId,campaign_id:campaignId,root_cause:analysisResult?.root_cause??cause,source_record:raw,source:"AI_INVESTIGATION"});};
+  const openSimulator=()=>{const chosen=bestFinding;onSimulate({id:chosen?.decision_id??riskId,title:risk?.title??chosen?.title??product,recommended_action:aiRecommendedAction||chosen?.recommended_action||recommendation,priority:analysisResult?.priority??chosen?.priority??severity,agent_name:"Seven-Agent Investigation",evidence:raw,findings,ai_investigation:analysisResult,remediation_plan:remediationPlan,sku,store_id:storeId,risk_id:riskId,campaign_id:campaignId,root_cause:analysisResult?.root_cause??cause,source_record:raw,source:"AI_INVESTIGATION"});};
   const toggleAgent=(i:number)=>setExpanded(current=>current.includes(i)?current.filter(x=>x!==i):[...current,i]);
   const prompt=`Explain the ${severity.toLowerCase()} risk for ${sku} using the connected source evidence.`;
   async function askCopilot(text=question){
@@ -210,9 +177,9 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
         <div><span>Potential Campaign Revenue at Risk</span><strong className="red-text">{money(exposure)}</strong><small>{exposureBasis}</small></div>
         <div><span>On-Hand Stock</span><strong>{String(displayedStock)}</strong></div>
         <div><span>Shortage / Coverage</span><strong>{String(shortage)} / {String(displayedCoverage)}</strong></div>
-        <div><span>Supplier / PO ETA</span><strong className="orange-text">{supplier} · {po} · {eta} · {poEvidenceLabel}</strong></div>
-      </div><div className="investigation-cause-grid"><div><h3>Root Cause</h3><p>{cause}</p></div><div><h3>Supporting Evidence</h3><p>Values are reconciled from the selected campaign and validated SKU/store source records. Missing supplier or PO fields are shown as unavailable, not as “no open PO”.</p><button className="text-link" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"Hide evidence details":"View evidence details"}</button></div></div>
-      {showEvidence&&<div className="evidence-detail"><b>Connected source evidence</b><ul><li>Source: {risk?.source??"Databricks Demo Gold"}</li><li>Product / SKU: {product} · {sku}</li><li>Stock quantity used by investigation: {String(validatedInventory?.stock_quantity ?? stock)}</li><li>Shortage quantity: {String(shortage)}</li><li>Coverage: {String(coverage)}</li><li>Purchase order: {po}</li><li>Supplier: {supplier}</li><li>Expected delivery: {eta}</li><li>Outstanding PO count / units: {outstandingPoCount} / {outstandingPoUnits}</li><li>PO rows reviewed: {poRowsReturned}</li><li>Validated inventory source: {validatedInventory ? "bronze.sim_inventory" : "Not refreshed in this session"}</li><li>Source record fields: {Object.keys(raw).join(", ")||"No source record selected"}</li></ul><pre className="evidence-json" style={{marginTop:10,padding:12,maxHeight:280,overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#fff",border:"1px solid #e2e9ed",borderRadius:8,color:"#334155",fontSize:12,lineHeight:1.55}}>{JSON.stringify({selected_campaign_record:raw,validated_campaign_evidence:investigationEvidence},null,2)}</pre></div>}
+        <div><span>Supplier / PO ETA</span><strong className="orange-text">{supplier} · {po} · {eta}</strong></div>
+      </div><div className="investigation-cause-grid"><div><h3>Root Cause</h3><p>{cause}</p></div><div><h3>Supporting Evidence</h3><p>Values below are read from the selected Databricks Demo Gold source record. Missing fields are explicitly shown as not supplied.</p><button className="text-link" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"Hide evidence details":"View evidence details"}</button></div></div>
+      {showEvidence&&<div className="evidence-detail"><b>Connected source evidence</b><ul><li>Source: {risk?.source??"Databricks Demo Gold"}</li><li>Product / SKU: {product} · {sku}</li><li>Stock quantity used by investigation: {String(validatedInventory?.stock_quantity ?? stock)}</li><li>Shortage quantity: {String(shortage)}</li><li>Coverage: {String(coverage)}</li><li>Purchase order: {po}</li><li>Supplier: {supplier}</li><li>Expected delivery: {eta}</li><li>Validated inventory source: {validatedInventory ? "bronze.sim_inventory" : "Not refreshed in this session"}</li><li>Source record fields: {Object.keys(raw).join(", ")||"No source record selected"}</li></ul><pre className="evidence-json" style={{marginTop:10,padding:12,maxHeight:280,overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#fff",border:"1px solid #e2e9ed",borderRadius:8,color:"#334155",fontSize:12,lineHeight:1.55}}>{JSON.stringify(raw,null,2)}</pre></div>}
       </section>
       <section className="panel agent-investigation-panel">
         <div className="agent-panel-heading">

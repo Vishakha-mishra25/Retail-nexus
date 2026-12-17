@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from backend.app.data_access.catalog_repository import CatalogRepository
@@ -114,6 +114,133 @@ class CampaignInvestigationService:
                 raise ValueError(f"Conflicting inventory snapshots exist for the selected SKU/store on {latest_date}.")
         return latest_rows[0], latest_date
 
+    @classmethod
+    def _store_transfer_options(
+        cls,
+        rows: list[dict[str, Any]],
+        sku: str,
+        target_store: str,
+        campaign: dict[str, Any],
+        campaign_duration: float | None,
+        target_shortfall: float | None,
+        inventory_snapshot_date: str | None,
+        supplier_eta: str | None,
+    ) -> dict[str, Any]:
+        """Evaluate same-SKU donor stores using explicit stock, demand and transfer timing evidence."""
+        try:
+            campaign_start = date.fromisoformat(str(cls._row_value(campaign, "planned_start_date", "start_date"))[:10])
+        except (TypeError, ValueError):
+            campaign_start = None
+
+        supplier_date = None
+        try:
+            supplier_date = date.fromisoformat(str(supplier_eta)[:10]) if supplier_eta else None
+        except ValueError:
+            supplier_date = None
+
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            row_skus = cls._row_sku_values(row)
+            if not any(value.casefold() == sku.casefold() for value in row_skus if value):
+                continue
+            store_value = cls._row_value(row, "store_id", "store_code", "location_id")
+            if store_value is None:
+                continue
+            donor_store = str(store_value).strip()
+            if donor_store.casefold() == target_store.casefold():
+                continue
+            grouped.setdefault(donor_store, []).append(row)
+
+        candidates = []
+        for donor_store, donor_rows in grouped.items():
+            try:
+                donor, donor_snapshot = cls._latest_inventory(donor_rows)
+            except ValueError:
+                candidates.append({
+                    "store_id": donor_store, "status": "CONFLICTING_INVENTORY",
+                    "reason": "Conflicting latest inventory snapshots; donor stock cannot be verified.",
+                })
+                continue
+
+            stock = cls._first_number(cls._row_value(donor, "available_stock", "available_quantity", "stock_quantity", "on_hand_quantity"))
+            daily = cls._first_number(cls._row_value(donor, "avg_daily_units_28d", "average_daily_demand", "avg_daily_demand", "store_demand_units", "demand_units"))
+            safety_value = cls._first_number(cls._row_value(donor, "safety_stock", "minimum_stock", "reorder_level"))
+            safety = max(0.0, safety_value or 0.0)
+            lead_days = cls._first_number(cls._row_value(donor, "transfer_lead_time_days", "inter_store_lead_time_days", "transfer_days"))
+            transfer_eta_raw = cls._row_value(donor, "transfer_eta", "transfer_eta_date", "expected_transfer_date")
+            transfer_eta = None
+            try:
+                if transfer_eta_raw:
+                    transfer_eta = date.fromisoformat(str(transfer_eta_raw)[:10])
+            except ValueError:
+                transfer_eta = None
+            if transfer_eta is None and lead_days is not None and donor_snapshot:
+                try:
+                    transfer_eta = date.fromisoformat(str(donor_snapshot)[:10]) + timedelta(days=int(lead_days))
+                except (TypeError, ValueError):
+                    transfer_eta = None
+
+            donor_baseline = daily * campaign_duration if daily is not None and campaign_duration is not None else None
+            surplus = max(0.0, stock - donor_baseline - safety) if stock is not None and donor_baseline is not None else None
+            transfer_capacity = cls._first_number(cls._row_value(donor, "transfer_capacity_units", "max_transfer_units"))
+            if surplus is not None and transfer_capacity is not None:
+                surplus = min(surplus, max(0.0, transfer_capacity))
+            distance = cls._first_number(cls._row_value(donor, "distance_km", "distance_from_target_km"))
+            store_name = cls._row_value(donor, "store_name", "location_name")
+
+            status = "UNVERIFIED"
+            reason = "Donor stock, own demand, or transfer timing is missing."
+            transferable = min(surplus, target_shortfall) if surplus is not None and target_shortfall is not None else None
+            donor_snapshot_day = None
+            target_snapshot_day = None
+            try:
+                donor_snapshot_day = date.fromisoformat(str(donor_snapshot)[:10]) if donor_snapshot else None
+                target_snapshot_day = date.fromisoformat(str(inventory_snapshot_date)[:10]) if inventory_snapshot_date else None
+            except ValueError:
+                pass
+            if donor_snapshot_day is None:
+                status, reason = "SNAPSHOT_DATE_NOT_SUPPLIED", "Donor inventory has no dated snapshot; stock freshness cannot be verified."
+            elif target_snapshot_day and donor_snapshot_day < target_snapshot_day:
+                status, reason = "STALE_DONOR_SNAPSHOT", "Donor inventory snapshot is older than the selected store's validated snapshot."
+            elif stock is not None and daily is not None and surplus is not None and surplus <= 0:
+                status, reason = "NO_SURPLUS", "Donor stock is required for that store's own campaign-period demand or safety stock."
+            elif surplus is not None and surplus > 0 and transfer_eta is None:
+                status, reason = "ETA_NOT_SUPPLIED", "Potential surplus exists, but no transfer lead time or ETA is recorded."
+            elif transfer_eta is not None and campaign_start is not None and transfer_eta > campaign_start:
+                status, reason = "TOO_LATE", "Recorded transfer ETA is after the campaign start date."
+            elif surplus is not None and surplus > 0 and transfer_eta is not None and campaign_start is not None:
+                status, reason = "FEASIBLE_CANDIDATE", "Dated donor surplus and recorded transfer ETA indicate stock could arrive by campaign start; confirm physically and approve transfer."
+            candidates.append({
+                "store_id": donor_store, "store_name": store_name,
+                "snapshot_date": donor_snapshot, "on_hand_units": stock,
+                "average_daily_demand_units": daily, "campaign_period_demand_units": donor_baseline,
+                "safety_stock_units": safety, "verified_surplus_units": surplus,
+                "recommended_transfer_units": transferable, "transfer_lead_time_days": lead_days,
+                "transfer_eta": transfer_eta.isoformat() if transfer_eta else None,
+                "distance_km": distance, "status": status, "reason": reason,
+            })
+
+        candidates.sort(key=lambda item: (
+            0 if item["status"] == "FEASIBLE_CANDIDATE" else 1,
+            -(item.get("recommended_transfer_units") or 0),
+            item["store_id"],
+        ))
+        feasible = [item for item in candidates if item["status"] == "FEASIBLE_CANDIDATE" and (item.get("recommended_transfer_units") or 0) > 0]
+        best = feasible[0] if feasible else None
+        return {
+            "same_sku": sku, "target_store_id": target_store,
+            "stores_reviewed": len(grouped), "candidate_stores": candidates,
+            "best_feasible_candidate": best,
+            "status": "FEASIBLE_CANDIDATE_FOUND" if best else "NO_VERIFIED_FEASIBLE_TRANSFER",
+            "supplier_eta": supplier_eta,
+            "supplier_eta_comparison": (
+                "TRANSFER_BEFORE_SUPPLIER" if best and supplier_date and date.fromisoformat(best["transfer_eta"]) < supplier_date
+                else "SUPPLIER_ETA_STALE_OR_NOT_COMPARABLE" if supplier_date and inventory_snapshot_date and supplier_date < date.fromisoformat(str(inventory_snapshot_date)[:10])
+                else "NOT_COMPARABLE"
+            ),
+            "note": "A candidate is not a confirmed transfer. Physical stock, donor-store demand, logistics ETA, transfer cost and approval must be verified before execution.",
+        }
+
     @staticmethod
     def _parse_model_json(content: Any) -> dict[str, Any] | None:
         """Parse a JSON object from Claude output, including fenced or prefixed text."""
@@ -214,6 +341,16 @@ class CampaignInvestigationService:
 
         products = self._rows("bronze", "sim_products", "product_id", product_id or sku, 10)
         inventory_rows = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, store, 1000)
+        # A transfer assessment must inspect the same sellable SKU across every store.
+        # This second read is SKU-scoped but intentionally not target-store-scoped.
+        network_inventory_error = None
+        try:
+            network_inventory_rows = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, None, 1000)
+        except Exception as exc:
+            # Network transfer analysis is an enhancement, not a reason to break
+            # the existing selected-store campaign investigation.
+            network_inventory_rows = []
+            network_inventory_error = str(exc)[:240]
         sales = self.repository.get_simulator_rows("bronze", "sim_sales_daily", sku, store, 1000)
         purchase_orders = self.repository.get_simulator_rows("bronze", "sim_purchase_orders", sku, store, 1000)
 
@@ -321,6 +458,18 @@ class CampaignInvestigationService:
             for row in outstanding_pos
             if self._row_value(row, "supplier_name", "supplier") is not None
         })
+        supplier_eta = min(po_eta_values) if po_eta_values else None
+        # Validate SKU identity across the network, then evaluate each donor store independently.
+        network_inventory_rows = [
+            row for row in network_inventory_rows
+            if any(value.casefold() == sku.casefold() for value in self._row_sku_values(row) if value)
+        ]
+        store_transfer_analysis = self._store_transfer_options(
+            network_inventory_rows, sku, store, campaign, duration, stock_shortfall,
+            inventory_snapshot_date, supplier_eta,
+        )
+        store_transfer_analysis["network_scan_status"] = "UNAVAILABLE" if network_inventory_error else "COMPLETED"
+        store_transfer_analysis["network_scan_error"] = network_inventory_error
 
         evidence = {
             "selected_scope": {"campaign_id": campaign_id, "product_id": product_id or None, "sku_id": sku, "store_id": store},
@@ -346,9 +495,10 @@ class CampaignInvestigationService:
                 "outstanding_units": outstanding_qty,
                 "delayed_outstanding_units": delayed_qty,
                 "supplier_names": po_suppliers,
-                "earliest_expected_delivery_date": min(po_eta_values) if po_eta_values else None,
+                "earliest_expected_delivery_date": supplier_eta,
                 "outstanding_po_examples": po_examples,
             },
+            "store_transfer_analysis": store_transfer_analysis,
             "calculated_scenario": {
                 "campaign_days": duration,
                 "starting_stock_units": stock,
@@ -404,6 +554,7 @@ class CampaignInvestigationService:
                 "Campaign SKU, store and planned quantity from the selected campaign record.",
                 "Validated inventory snapshot and its recorded on-hand quantity, when available.",
                 "Returned SKU/store sales records and purchase-order records.",
+                "Same-SKU inventory records across other stores, when available.",
             ],
             "calculated_estimates": [
                 "Baseline demand = average daily demand multiplied by campaign duration.",
@@ -419,7 +570,7 @@ class CampaignInvestigationService:
             "unavailable_or_unverified": [
                 "Price elasticity and incremental demand uplift.",
                 "Unreceived purchase-order quantities as available stock.",
-                "Store-transfer availability, transfer cost and lead time unless separately evidenced.",
+                "Transfer cost and execution capacity unless separately evidenced; stock is not moved automatically.",
                 "Realized lost sales or guaranteed savings.",
             ],
         }
@@ -430,6 +581,7 @@ class CampaignInvestigationService:
             "campaign": evidence["campaign"], "campaign_risk_summary": evidence["campaign_risk_summary"], "product": evidence["product"],
             "inventory": evidence["inventory"], "sales_summary": evidence["sales_summary"],
             "purchase_order_summary": evidence["purchase_order_summary"],
+            "store_transfer_analysis": evidence["store_transfer_analysis"],
             "calculated_scenario": evidence["calculated_scenario"],
             "calculation_reconciliation": evidence["calculation_reconciliation"],
             "evidence_classification": evidence["evidence_classification"],
@@ -440,8 +592,12 @@ class CampaignInvestigationService:
             system_prompt=(
                 "You are Retail Nexus AI powered by Claude. Investigate only the supplied evidence. "
                 "Distinguish observed facts from hypotheses. Never invent demand uplift, current stock, "
-                "delivery promises, savings, or store-transfer availability. If evidence is stale or incomplete, "
-                "make verification the first action. If calculation_reconciliation.status is MISMATCH, "
+                "delivery promises, savings, or store-transfer availability. Evaluate store_transfer_analysis: "
+                "recommend a same-SKU inter-store transfer ahead of supplier replenishment only when the donor has "
+                "verified surplus after its own campaign-period demand and safety stock, and a recorded transfer ETA "
+                "arrives by the target campaign start. If timing or stock is missing, present it only as a validation "
+                "option, never as confirmed available stock. If evidence is stale or incomplete, make verification "
+                "the first action. If calculation_reconciliation.status is MISMATCH, "
                 "the recommendation MUST hold campaign approval and reconcile the source values; do not use "
                 "the conflicting reported projection as fact. Distinguish PO counts from PO units. "
                 "Do not call outstanding PO units available stock. Return compact JSON only."
@@ -516,6 +672,33 @@ class CampaignInvestigationService:
             )
             analysis["validation_gate"] = "HOLD_INVENTORY_UNAVAILABLE"
 
+        # Deterministic transfer gate: only surface as an actionable option when donor
+        # surplus and arrival-before-campaign timing are both evidenced.
+        transfer_candidate = evidence["store_transfer_analysis"].get("best_feasible_candidate")
+        if transfer_candidate and evidence["calculation_reconciliation"]["status"] != "MISMATCH" and stock is not None:
+            transfer_action = (
+                f"Check and reserve up to {transfer_candidate.get('recommended_transfer_units')} units of the same SKU "
+                f"from {transfer_candidate.get('store_id')} for transfer to {store}; the recorded transfer ETA is "
+                f"{transfer_candidate.get('transfer_eta')}, before the campaign start. Confirm physical stock, donor-store "
+                f"demand, transport cost and manager approval before dispatch. Keep the campaign on hold until receipt "
+                f"is confirmed and the target-store stock position is recalculated."
+            )
+            current_action = str(analysis.get("recommended_action") or "")
+            if transfer_candidate.get("store_id", "").casefold() not in current_action.casefold():
+                analysis["recommended_action"] = f"{current_action} {transfer_action}".strip()
+            analysis["store_transfer_recommendation"] = transfer_candidate
+            plan = analysis.get("prevention_plan") or []
+            if not isinstance(plan, list):
+                plan = [str(plan)]
+            transfer_step = (
+                f"Validate and reserve the {transfer_candidate.get('recommended_transfer_units')} unit same-SKU transfer "
+                f"from {transfer_candidate.get('store_id')} (ETA {transfer_candidate.get('transfer_eta')}); count it only after receipt."
+            )
+            if not any("transfer" in str(item).casefold() for item in plan):
+                analysis["prevention_plan"] = [transfer_step, *plan][:3]
+        else:
+            analysis["store_transfer_recommendation"] = None
+
         is_fallback = bool(synthesis_error)
         return {
             "status": "completed_with_fallback" if is_fallback else "completed",
@@ -570,6 +753,19 @@ class CampaignInvestigationService:
             )
         elif stock is None:
             inventory_notes.append("No validated inventory record is available; do not assume stock availability.")
+        transfer = evidence.get("store_transfer_analysis", {})
+        best_transfer = transfer.get("best_feasible_candidate")
+        if best_transfer:
+            inventory_notes.append(
+                f"Same-SKU network check found a potential donor at {best_transfer['store_id']}: "
+                f"{best_transfer.get('recommended_transfer_units')} transferable units after donor demand and safety stock; "
+                f"recorded ETA {best_transfer.get('transfer_eta')}. Physical stock and transfer approval still required."
+            )
+        else:
+            inventory_notes.append(
+                f"Same-SKU network check reviewed {transfer.get('stores_reviewed', 0)} other stores; "
+                "no transfer is treated as feasible without verified surplus and an ETA by campaign start."
+            )
         supply_notes = [
             f"PO records reviewed for selected SKU/store: {po['rows_returned']}.",
             f"Open PO records with positive outstanding quantity: {po['outstanding_po_count']}.",
@@ -615,7 +811,7 @@ class CampaignInvestigationService:
             "Track the outcome as realized only after actual results are observed; retain the investigation run ID and approval record.",
         ]
         return [
-            {"agent_id":"INVENTORY_INTELLIGENCE","agent_name":"Inventory Intelligence Agent","observations":inventory_notes,"evidence_source":"bronze.sim_inventory"},
+            {"agent_id":"INVENTORY_INTELLIGENCE","agent_name":"Inventory Intelligence Agent","observations":inventory_notes,"evidence_source":"bronze.sim_inventory (selected store + same-SKU network scan)"},
             {"agent_id":"SUPPLY_CHAIN_EXCEPTION","agent_name":"Supply Chain Exception Agent","observations":supply_notes,"evidence_source":"bronze.sim_purchase_orders"},
             {"agent_id":"REVENUE_MARGIN_RECOVERY","agent_name":"Revenue & Margin Recovery Agent","observations":revenue_notes,"evidence_source":"bronze.sim_sales_daily + bronze.sim_products"},
             {"agent_id":"PRICING_MARKDOWN","agent_name":"Pricing & Markdown Agent","observations":pricing_notes,"evidence_source":"demo_gold.marketing_campaign_plan_sim + bronze.sim_products"},

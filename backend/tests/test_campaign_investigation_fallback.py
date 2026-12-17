@@ -29,7 +29,7 @@ class FakeRepository:
 
     def get_simulator_rows(self, schema, table, sku, store, limit):
         assert sku == "SKU1"
-        assert store == "STORE1"
+        assert store in {"STORE1", None}
         if table == "sim_inventory":
             rows = [
                 {"sku_id": "SKU1", "store_id": "STORE1", "snapshot_date": "2026-12-15",
