@@ -64,7 +64,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   },[investigationKey, risk, sku]);
 
   async function runInvestigation(){
-    if(!risk || !sku || sku === "—" || !authToken || agentLoading || agentRun) return;
+    if(!risk || !sku || sku === "—" || !authToken || agentLoading) return;
     setAgentLoading(true);setAgentError("");
     try{
       let findingsRows: AgentFinding[] = [];
@@ -139,7 +139,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   }
   return <div className="investigation-page">
     <div className="investigation-back"><button onClick={()=>onNavigate("Promotion Risk Centre")}>← Back to Promotion Risk Centre</button></div>
-    <div className="investigation-heading"><div><div className="investigation-title"><span className={`risk-pill ${severity.toLowerCase()}`}>{severity}</span><h1>Risk Investigation: {risk?.title??product}</h1></div><p><strong>{riskId}</strong> · Affected SKU: <b>{sku}</b> · Campaign / Store: <b>{campaign}</b></p></div><div className="investigation-heading-actions"><button className="secondary-button" onClick={()=>void runInvestigation()} disabled={agentLoading || agentRun}>{agentLoading?"Running agents…":agentRun?"✓ Investigation saved for this SKU":"▶ Run 7-Agent Investigation"}</button><button className="primary-button" onClick={openSimulator} disabled={!agentRun}>⚗ &nbsp; Simulate AI Recommendation</button></div></div>
+    <div className="investigation-heading"><div><div className="investigation-title"><span className={`risk-pill ${severity.toLowerCase()}`}>{severity}</span><h1>Risk Investigation: {risk?.title??product}</h1></div><p><strong>{riskId}</strong> · Affected SKU: <b>{sku}</b> · Campaign / Store: <b>{campaign}</b></p></div><div className="investigation-heading-actions"><button className="secondary-button" onClick={()=>void runInvestigation()} disabled={agentLoading}>{agentLoading?"Running agents…":agentRun?"↻ Re-investigate":"▶ Run 7-Agent Investigation"}</button><button className="primary-button" onClick={openSimulator} disabled={!agentRun}>⚗ &nbsp; Simulate AI Recommendation</button></div></div>
     <div className="investigation-layout"><div className="investigation-main">
       <section className="panel investigation-summary"><div className="investigation-kpis">
         <div><span>Potential Exposure</span><strong className="red-text">{money(exposure)}</strong></div>
@@ -151,7 +151,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       </section>
       <section className="panel agent-investigation-panel">
         <div className="agent-panel-heading">
-          <div><h2>Seven-Agent Coordinated Investigation</h2><p>Run once for the selected SKU and campaign. Results are saved for this session and reused when you return.</p></div>
+          <div><h2>Seven-Agent Coordinated Investigation</h2><p>Saved results load when you return. Select Re-investigate to fetch fresh evidence and rerun all seven agents for this SKU and campaign.</p></div>
           <span className="consensus-tag">{agentLoading ? "Running agents…" : agentRun ? `${findings.length} agent results saved` : "Investigation not run"}</span>
         </div>
         {agentError && <div className="risk-empty">Could not retrieve agent findings: {agentError}</div>}
