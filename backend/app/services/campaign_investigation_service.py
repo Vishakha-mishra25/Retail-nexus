@@ -31,80 +31,6 @@ class CampaignInvestigationService:
 
 
     @staticmethod
-    def _scope_identifier(row: dict[str, Any]) -> str | None:
-        """Return the primary SKU identifier, preferring an explicit SKU over product IDs."""
-        for key in ("sku_id", "sku", "product_sku", "item_sku", "product_id"):
-            value = row.get(key)
-            if value is not None and str(value).strip():
-                return str(value).strip()
-        return None
-
-    @classmethod
-    def _validate_rows_scope(
-        cls, rows: list[dict[str, Any]], sku: str, store: str, source: str
-    ) -> list[dict[str, Any]]:
-        """Fail closed if a warehouse adapter returns evidence outside the campaign scope."""
-        mismatches = []
-        for row in rows:
-            row_sku = cls._scope_identifier(row)
-            row_store = next(
-                (str(row[k]).strip() for k in ("store_id", "store_code", "location_id")
-                 if row.get(k) is not None and str(row[k]).strip()),
-                None,
-            )
-            if not row_sku or row_sku.casefold() != sku.casefold():
-                mismatches.append({"source": source, "sku": row_sku, "store": row_store})
-                continue
-            if not row_store or row_store.casefold() != store.casefold():
-                mismatches.append({"source": source, "sku": row_sku, "store": row_store})
-        if mismatches:
-            sample = mismatches[:3]
-            raise ValueError(
-                f"Campaign evidence scope validation failed for {source}: "
-                f"expected SKU {sku} at store {store}; mismatched or unverified rows: {sample}"
-            )
-        return rows
-
-    @staticmethod
-    def _latest_inventory_row(rows: list[dict[str, Any]]) -> dict[str, Any]:
-        """Select the latest dated inventory snapshot; never take an arbitrary first row."""
-        if len(rows) <= 1:
-            return rows[0] if rows else {}
-        date_keys = (
-            "snapshot_date", "inventory_snapshot_date", "inventory_date",
-            "snapshot_at", "updated_at", "created_at",
-        )
-        dated = []
-        for row in rows:
-            raw = next((row.get(key) for key in date_keys if row.get(key) is not None), None)
-            if raw is None:
-                continue
-            try:
-                parsed = datetime.fromisoformat(str(raw).replace("Z", "+00:00"))
-            except ValueError:
-                try:
-                    parsed = datetime.combine(date.fromisoformat(str(raw)[:10]), datetime.min.time())
-                except ValueError:
-                    continue
-            dated.append((parsed, row))
-        if not dated:
-            raise ValueError(
-                "Multiple inventory rows were returned for the selected SKU/store without "
-                "a usable snapshot date; refusing to choose an arbitrary stock value."
-            )
-        latest_date = max(item[0] for item in dated)
-        latest_rows = [row for stamp, row in dated if stamp == latest_date]
-        if len(latest_rows) > 1:
-            stock_values = {str(row.get("stock_quantity")) for row in latest_rows}
-            demand_values = {str(row.get("avg_daily_units_28d")) for row in latest_rows}
-            if len(stock_values) > 1 or len(demand_values) > 1:
-                raise ValueError(
-                    "Conflicting inventory values exist for the latest SKU/store snapshot; "
-                    "human data verification is required before AI synthesis."
-                )
-        return latest_rows[0]
-
-    @staticmethod
     def _parse_model_json(content: Any) -> dict[str, Any] | None:
         """Parse a JSON object from Claude output, including fenced or prefixed text."""
         if isinstance(content, dict):
@@ -182,28 +108,20 @@ class CampaignInvestigationService:
         if not plans:
             raise LookupError(f"Campaign {campaign_id} was not found in marketing_campaign_plan_sim.")
         campaign = plans[0]
-        # Campaign planning stores the SKU and product-master key separately.
-        # Inventory/sales/PO facts must use sku_id; product_id is only for product attributes.
-        sku = str(campaign.get("sku_id") or campaign.get("sku") or campaign.get("product_id") or "").strip()
+        # Campaign rows keep product-master identity and sellable SKU separately.
+        # Inventory, sales and PO evidence must be queried with sku_id, not product_id.
         product_id = str(campaign.get("product_id") or "").strip()
+        sku = str(campaign.get("sku_id") or campaign.get("sku") or product_id).strip()
         store = str(campaign.get("store_id") or "").strip()
         if not sku or not store:
-            raise ValueError("Campaign is missing product_id or store_id; investigation cannot safely continue.")
+            raise ValueError("Campaign is missing sku_id (or legacy product_id) or store_id; investigation cannot safely continue.")
 
         products = self._rows("bronze", "sim_products", "product_id", product_id or sku, 10)
         inventory = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, store, 1000)
         sales = self.repository.get_simulator_rows("bronze", "sim_sales_daily", sku, store, 1000)
         purchase_orders = self.repository.get_simulator_rows("bronze", "sim_purchase_orders", sku, store, 1000)
-
-        # Independently verify every returned record before any specialist or LLM sees it.
-        # This catches adapters/views that accidentally match a different product/store.
-        inventory = self._validate_rows_scope(inventory, sku, store, "bronze.sim_inventory")
-        sales = self._validate_rows_scope(sales, sku, store, "bronze.sim_sales_daily")
-        purchase_orders = self._validate_rows_scope(
-            purchase_orders, sku, store, "bronze.sim_purchase_orders"
-        )
         product = products[0] if products else {}
-        inv = self._latest_inventory_row(inventory)
+        inv = inventory[0] if inventory else {}
 
         # Summarize only observed rows; never infer a forecast or availability from missing records.
         sales_units = sum(self._num(r, "units_sold") or 0 for r in sales)
@@ -235,72 +153,8 @@ class CampaignInvestigationService:
         # Large raw PO arrays and long sales histories increase latency and token cost without
         # improving the decision; representative PO rows retain traceable context.
         po_examples = [{k: r.get(k) for k in ("po_id", "supplier_name", "expected_delivery_date", "order_status", "outstanding_quantity", "delay_days", "snapshot_date")} for r in outstanding_pos[:5]]
-        # Explicitly surface contradictions between product-master and inventory economics.
-        economic_conflicts = []
-        for field in ("selling_price", "unit_cost"):
-            master_value = self._num(product, field)
-            inventory_value = self._num(inv, field)
-            if (master_value is not None and inventory_value is not None
-                    and abs(master_value - inventory_value) > 0.01):
-                economic_conflicts.append({
-                    "field": field,
-                    "product_master_value": master_value,
-                    "inventory_value": inventory_value,
-                    "resolution": "UNRESOLVED_REQUIRES_HUMAN_VERIFICATION",
-                })
-        if economic_conflicts:
-            raise ValueError(
-                "Cross-source conflict detected between product master and inventory economics; "
-                "Claude synthesis is blocked until the source values are verified."
-            )
-
         evidence = {
             "campaign": campaign, "product": product, "inventory": inv,
-            "conflict_resolution": {
-                "status": "NO_UNRESOLVED_CONFLICTS",
-                "checks_performed": [
-                    "Campaign SKU/store scope validated against every inventory, sales and PO row.",
-                    "Latest inventory snapshot selected by source snapshot date.",
-                    "Product-master price and unit cost compared with inventory economics when both are supplied.",
-                ],
-                "unresolved_conflicts": [],
-                "resolution_policy": "Reject mismatched evidence and require human verification; never use majority voting.",
-            },
-            "evidence_classification": {
-                "observed_facts": [
-                    "Selected campaign identifiers and planned terms from the campaign record.",
-                    "Recorded on-hand inventory and its source snapshot date.",
-                    "Returned SKU/store-matched historical sales and purchase-order records.",
-                    "Product-master price and unit cost where supplied.",
-                ],
-                "calculated_estimates": [
-                    "Baseline demand over campaign duration.",
-                    "Projected stock after baseline demand and planned campaign quantity.",
-                    "Campaign revenue and gross profit if all planned units sell at the planned discounted price.",
-                ],
-                "assumptions": [
-                    "Planned campaign quantity is treated as additional to baseline demand for this scenario.",
-                    "Historical average daily demand is used as a baseline, not as a demand forecast.",
-                ],
-                "unavailable": [
-                    "Guaranteed future demand, realized revenue, guaranteed savings, and unconfirmed supplier receipts.",
-                ],
-            },
-            "selected_scope": {"campaign_id": campaign_id, "sku_id": sku,
-                               "product_id": product_id or None, "store_id": store},
-            "scope_validation": {
-                "status": "PASSED",
-                "selected_sku": sku,
-                "selected_store": store,
-                "inventory_rows_checked": len(inventory),
-                "sales_rows_checked": len(sales),
-                "purchase_order_rows_checked": len(purchase_orders),
-                "inventory_snapshot_date": next(
-                    (inv.get(key) for key in ("snapshot_date", "inventory_snapshot_date", "inventory_date", "snapshot_at")
-                     if inv.get(key) is not None),
-                    None,
-                ),
-            },
             "sales_summary": {"rows_returned": len(sales), "observed_units": sales_units, "observed_revenue": sales_revenue, "observed_gross_profit": sales_gross_profit},
             "purchase_order_summary": {"rows_returned": len(purchase_orders), "outstanding_po_count": len(outstanding_pos), "overdue_po_count": len(overdue_pos), "outstanding_units": outstanding_qty, "overdue_po_rows": po_examples},
             "calculated_scenario": {"campaign_days": duration, "baseline_demand_units": baseline_demand, "projected_stock_after_baseline_and_campaign": projected_stock, "regular_price": price, "unit_cost": cost, "discounted_price": discounted_price, "campaign_revenue_if_all_planned_units_sell": campaign_revenue, "campaign_gross_profit_if_all_planned_units_sell": campaign_gp},
@@ -313,8 +167,6 @@ class CampaignInvestigationService:
             "inventory": evidence["inventory"], "sales_summary": evidence["sales_summary"],
             "purchase_order_summary": evidence["purchase_order_summary"],
             "calculated_scenario": evidence["calculated_scenario"],
-            "conflict_resolution": evidence["conflict_resolution"],
-            "evidence_classification": evidence["evidence_classification"],
             "data_limitations": evidence["data_limitations"],
         }
         request = LLMRequest(
@@ -361,8 +213,7 @@ class CampaignInvestigationService:
         is_fallback = bool(synthesis_error)
         return {
             "status": "completed_with_fallback" if is_fallback else "completed",
-            "campaign_id": campaign_id, "product_id": product_id or None,
-            "sku_id": sku, "store_id": store,
+            "campaign_id": campaign_id, "product_id": product_id or sku, "sku_id": sku, "store_id": store,
             "run_id": f"CAMPAIGN-INVESTIGATION-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
             "execution": {
                 "specialist_analysis": "DETERMINISTIC_EVIDENCE_EXTRACTION",

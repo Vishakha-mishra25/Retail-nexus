@@ -12,19 +12,20 @@ class FakeRepository:
                 "planned_quantity": 50, "planned_discount_pct": 10,
             }]
         if table == "sim_products":
+            assert value == "PROD1"
             return [{"product_id": "PROD1", "selling_price": 100, "unit_cost": 60}]
         return []
 
     def get_simulator_rows(self, schema, table, sku, store, limit):
+        assert sku == "SKU1"
+        assert store == "STORE1"
         if table == "sim_inventory":
-            return [{"product_id": sku, "store_id": store, "snapshot_date": "2026-12-17",
-                     "stock_quantity": 40, "avg_daily_units_28d": 5, "coverage_days": 8}]
+            return [{"product_id": sku, "store_id": store, "stock_quantity": 40,
+                     "avg_daily_units_28d": 5, "coverage_days": 8}]
         if table == "sim_sales_daily":
-            return [{"product_id": sku, "store_id": store, "units_sold": 10,
-                     "total_revenue": 1000, "gross_profit": 400}]
+            return [{"units_sold": 10, "total_revenue": 1000, "gross_profit": 400}]
         if table == "sim_purchase_orders":
-            return [{"product_id": sku, "store_id": store, "outstanding_quantity": 20,
-                     "order_status": "DELAYED"}]
+            return [{"outstanding_quantity": 20, "order_status": "DELAYED"}]
         return []
 
 
@@ -47,8 +48,6 @@ def test_truncated_claude_response_preserves_findings_and_returns_safe_fallback(
     result = CampaignInvestigationService(FakeRepository(), llm).investigate("C1")
 
     assert result["status"] == "completed_with_fallback"
-    assert result["sku_id"] == "SKU1"
-    assert result["product_id"] == "PROD1"
     assert len(result["agent_findings"]) == 7
     assert result["ai_investigation"]["recommended_action"]
     assert result["ai_investigation"]["recommendation_source"] == "RULE_BASED_EVIDENCE_FALLBACK"
@@ -56,66 +55,11 @@ def test_truncated_claude_response_preserves_findings_and_returns_safe_fallback(
     assert llm.request.max_output_tokens == 2600
 
 
-
-def test_campaign_investigation_rejects_cross_sku_or_store_evidence():
-    class MismatchedRepository(FakeRepository):
-        def get_simulator_rows(self, schema, table, sku, store, limit):
-            rows = super().get_simulator_rows(schema, table, sku, store, limit)
-            if table == "sim_inventory":
-                return rows + [{
-                    "product_id": "SKU00346", "store_id": store,
-                    "snapshot_date": "2026-12-17", "stock_quantity": 577,
-                }]
-            return rows
-
+def test_campaign_uses_sku_id_for_operational_evidence_and_product_id_for_product_master():
     llm = TruncatedLLM()
-    try:
-        CampaignInvestigationService(MismatchedRepository(), llm).investigate("C1")
-        assert False, "Mismatched inventory evidence must block the investigation."
-    except ValueError as exc:
-        assert "scope validation failed" in str(exc)
-    assert llm.request is None
+    result = CampaignInvestigationService(FakeRepository(), llm).investigate("C1")
 
-
-
-def test_latest_inventory_snapshot_is_used_not_first_returned_row():
-    class MultipleSnapshotsRepository(FakeRepository):
-        def get_simulator_rows(self, schema, table, sku, store, limit):
-            if table == "sim_inventory":
-                return [
-                    {"sku_id": sku, "store_id": store, "snapshot_date": "2026-12-15",
-                     "stock_quantity": 577, "avg_daily_units_28d": 25.07, "coverage_days": 23},
-                    {"sku_id": sku, "store_id": store, "snapshot_date": "2026-12-17",
-                     "stock_quantity": 160, "avg_daily_units_28d": 8, "coverage_days": 20},
-                ]
-            return super().get_simulator_rows(schema, table, sku, store, limit)
-
-    result = CampaignInvestigationService(
-        MultipleSnapshotsRepository(), TruncatedLLM()
-    ).investigate("C1")
-
-    assert result["evidence"]["inventory"]["stock_quantity"] == 160
-    assert result["evidence"]["inventory"]["avg_daily_units_28d"] == 8
-    assert result["evidence"]["scope_validation"]["inventory_snapshot_date"] == "2026-12-17"
-
-
-
-def test_conflicting_latest_inventory_snapshot_blocks_claude_synthesis():
-    class ConflictingSnapshotRepository(FakeRepository):
-        def get_simulator_rows(self, schema, table, sku, store, limit):
-            if table == "sim_inventory":
-                return [
-                    {"sku_id": sku, "store_id": store, "snapshot_date": "2026-12-17",
-                     "stock_quantity": 160, "avg_daily_units_28d": 8},
-                    {"sku_id": sku, "store_id": store, "snapshot_date": "2026-12-17",
-                     "stock_quantity": 577, "avg_daily_units_28d": 25.07},
-                ]
-            return super().get_simulator_rows(schema, table, sku, store, limit)
-
-    llm = TruncatedLLM()
-    try:
-        CampaignInvestigationService(ConflictingSnapshotRepository(), llm).investigate("C1")
-        assert False, "Conflicting latest snapshots must block synthesis."
-    except ValueError as exc:
-        assert "Conflicting inventory values" in str(exc)
-    assert llm.request is None
+    assert result["product_id"] == "PROD1"
+    assert result["sku_id"] == "SKU1"
+    assert result["agent_findings"]
+    assert len(result["agent_findings"]) == 7

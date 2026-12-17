@@ -125,6 +125,18 @@ class DatabricksAdapter:
                 names = [item[0] for item in cursor.description]
                 return [dict(zip(names, row)) for row in cursor.fetchall()]
 
+    @staticmethod
+    def _select_sku_column(available: dict[str, str]) -> str | None:
+        """Choose one canonical SKU key; product_id is legacy fallback only."""
+        return next(
+            (
+                available[key]
+                for key in ("sku_id", "sku", "product_sku", "item_sku", "product_id")
+                if key in available
+            ),
+            None,
+        )
+
     def get_simulator_rows(
         self,
         schema: str,
@@ -149,18 +161,12 @@ class DatabricksAdapter:
                     str(item[0]).casefold(): str(item[0])
                     for item in (cursor.description or [])
                 }
-                # Filter on exactly ONE explicit SKU column. Do not OR or COALESCE
-                # product_id with SKU fields: product_id can belong to a different
-                # identifier domain and would pull unrelated SKU rows into scope.
-                sku_column = next(
-                    (available[key] for key in ("sku_id", "sku", "product_sku", "item_sku") if key in available),
-                    None,
-                )
-                # Legacy tables without a dedicated SKU field may use product_id
-                # as their SKU key; allow it only when no explicit SKU column exists.
-                if sku_column is None:
-                    sku_column = available.get("product_id")
-                if sku_column is None:
+                # A row can contain both a business product_id and a sellable SKU.
+                # OR-ing every identifier column mixes unrelated products. Use the
+                # first dedicated SKU column present; product_id is only a fallback
+                # for legacy tables that have no dedicated SKU field.
+                sku_column = self._select_sku_column(available)
+                if not sku_column:
                     return []
 
                 conditions = [
@@ -178,11 +184,14 @@ class DatabricksAdapter:
                     return []
 
                 date_column = next(
-                    (available[key] for key in (
-                        "snapshot_date", "inventory_snapshot_date", "inventory_date",
-                        "sale_date", "transaction_date", "order_date", "date",
-                        "event_date", "snapshot_at", "updated_at", "created_at",
-                    ) if key in available),
+                    (
+                        available[key]
+                        for key in (
+                            "snapshot_date", "inventory_snapshot_date", "inventory_date",
+                            "sale_date", "transaction_date", "order_date", "date", "event_date",
+                        )
+                        if key in available
+                    ),
                     None,
                 )
                 order = f" ORDER BY `{date_column}` DESC" if date_column else ""
