@@ -149,19 +149,23 @@ class DatabricksAdapter:
                     str(item[0]).casefold(): str(item[0])
                     for item in (cursor.description or [])
                 }
-                # Use one canonical SKU key. OR-ing every identifier column can
-                # accidentally include a different product when sku and product_id
-                # represent different identifier domains in the same source row.
-                sku_candidates = ("sku_id", "sku", "product_sku", "item_sku", "product_id")
-                sku_columns = [available[key] for key in sku_candidates if key in available]
-                if not sku_columns:
+                # Filter on exactly ONE explicit SKU column. Do not OR or COALESCE
+                # product_id with SKU fields: product_id can belong to a different
+                # identifier domain and would pull unrelated SKU rows into scope.
+                sku_column = next(
+                    (available[key] for key in ("sku_id", "sku", "product_sku", "item_sku") if key in available),
+                    None,
+                )
+                # Legacy tables without a dedicated SKU field may use product_id
+                # as their SKU key; allow it only when no explicit SKU column exists.
+                if sku_column is None:
+                    sku_column = available.get("product_id")
+                if sku_column is None:
                     return []
 
-                sku_expression = "COALESCE(" + ", ".join(
-                    f"NULLIF(TRIM(CAST(`{column}` AS STRING)), '')"
-                    for column in sku_columns
-                ) + ")"
-                conditions = [f"LOWER({sku_expression}) = LOWER(:sku)"]
+                conditions = [
+                    f"LOWER(TRIM(CAST(`{sku_column}` AS STRING))) = LOWER(:sku)"
+                ]
                 parameters: dict[str, Any] = {"sku": sku.strip()}
                 store_column = next(
                     (available[key] for key in ("store_id", "store_code", "location_id") if key in available),
