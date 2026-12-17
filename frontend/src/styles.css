@@ -358,3 +358,31 @@
 
 /* Revenue trend period controls */
 .trend-chart-content{display:flex;flex-direction:column;gap:9px}.trend-controls{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:2px 0 0}.trend-range-buttons{display:flex;gap:5px;flex-wrap:wrap}.trend-range-buttons button{border:1px solid #dfe7eb;background:#fff;color:#526273;border-radius:6px;padding:6px 9px;font-size:11px;cursor:pointer}.trend-range-buttons button.selected{background:#eaf6f3;border-color:#a8d6cc;color:#00685d;font-weight:700}.trend-custom-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.trend-custom-controls label{display:flex;align-items:center;gap:5px;color:#667584;font-size:11px}.trend-custom-controls input,.trend-custom-controls select{height:30px;border:1px solid #dfe6eb;border-radius:6px;background:#fff;padding:0 7px;color:#26384a;font:inherit}.trend-period-caption{font-size:10px;color:#87929d}.trend-panel .chart-wrap{padding-top:24px}.trend-panel .chart-legend{top:-23px}@media(max-width:720px){.trend-controls{align-items:flex-start}.trend-custom-controls{width:100%}.trend-custom-controls label{flex-wrap:wrap}.trend-custom-controls input{max-width:140px}}
+
+
+/* Executive decision view for the Recommendation Simulator */
+.exec-risk-card{background:#fff;border:1px solid #dfe7ec;border-radius:12px;box-shadow:0 2px 8px rgba(15,35,55,.035);overflow:hidden}
+.exec-risk-top{display:flex;justify-content:space-between;align-items:flex-start;gap:20px;padding:24px 26px;border-bottom:1px solid #e8edf1}
+.exec-risk-top h2{margin:7px 0 6px;color:#14263a;font-size:22px;line-height:1.3;letter-spacing:-.25px}
+.exec-risk-top p{margin:0;color:#647487;font-size:12px}
+.exec-risk-top p span{padding:0 5px;color:#a0acb8}
+.exec-eyebrow{font-size:10px;letter-spacing:.09em;font-weight:800;color:#087a6a}
+.exec-risk-top .risk-pill{white-space:nowrap;margin-top:4px}
+.exec-decision-grid{display:grid;grid-template-columns:minmax(0,1.55fr) minmax(260px,.85fr);gap:0}
+.exec-decision-main{padding:23px 26px}
+.exec-decision-main h3{margin:10px 0;color:#14263a;font-size:19px;line-height:1.45}
+.exec-decision-main>p{margin:0;color:#596a7b;font-size:13px;line-height:1.65}
+.exec-decision-meta{margin-top:16px;padding-top:13px;border-top:1px solid #edf1f4;color:#647487;font-size:11px}
+.exec-decision-meta strong{color:#23364a}
+.exec-decision-meta span{padding:0 6px;color:#a0acb8}
+.exec-decision-side{padding:23px 24px;background:#f2faf7;border-left:1px solid #dceee8}
+.exec-decision-side>strong{display:block;margin:10px 0 7px;color:#163b35;font-size:15px;line-height:1.45}
+.exec-decision-side p{margin:0;color:#55716a;font-size:12px;line-height:1.6}
+.exec-action-select{display:block;margin:12px 0;color:#526477;font-size:12px;font-weight:650}
+.exec-action-select select{display:block;width:100%;margin-top:6px;padding:10px 12px;border:1px solid #d6e0e6;border-radius:7px;background:#fff;color:#203247;font:inherit}
+.exec-action-plan{padding:17px 26px 20px;border-top:1px solid #e8edf1;background:#fbfcfd}
+.exec-action-plan ol{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px 28px;margin:12px 0 0;padding-left:20px}
+.exec-action-plan li{padding-left:3px;color:#203247;font-size:12px;line-height:1.5}
+.exec-action-plan li strong{display:block;font-weight:700}
+.exec-action-plan li span{display:block;margin-top:4px;color:#68788a;font-weight:400}
+@media(max-width:760px){.exec-risk-top{padding:19px;flex-direction:column}.exec-risk-top h2{font-size:19px}.exec-decision-grid{grid-template-columns:1fr}.exec-decision-main,.exec-decision-side{padding:19px}.exec-decision-side{border-left:0;border-top:1px solid #dceee8}.exec-action-plan{padding:16px 19px}.exec-action-plan ol{grid-template-columns:1fr}}
