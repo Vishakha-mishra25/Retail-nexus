@@ -27,3 +27,12 @@ def test_query_uses_all_dedicated_sku_aliases_without_product_id_fallback():
     assert '("sku_id", "sku", "product_sku", "item_sku")' in source
     assert "dedicated_sku_columns or" in source
     assert "for column in sku_columns" in source
+
+
+
+def test_sim_inventory_has_canonical_product_id_scope_guard():
+    import inspect
+    source = inspect.getsource(DatabricksAdapter.get_simulator_rows)
+    assert 'table.casefold() == "sim_inventory"' in source
+    assert 'canonical_sku_keys = [available["product_id"]]' in source
+    assert 'return scoped_rows' in source

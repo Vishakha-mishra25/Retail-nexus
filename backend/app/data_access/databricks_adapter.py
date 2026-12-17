@@ -210,7 +210,38 @@ class DatabricksAdapter:
                 )
                 cursor.execute(query, parameters)
                 names = [item[0] for item in cursor.description]
-                return [dict(zip(names, row)) for row in cursor.fetchall()]
+                fetched = [dict(zip(names, row)) for row in cursor.fetchall()]
+
+                # Defense in depth: some warehouse/proxy execution paths may return
+                # a broader result than the parameterized predicate. Never pass an
+                # out-of-scope row to campaign agents. For the confirmed
+                # sim_inventory schema, product_id is the canonical SKU column.
+                if table.casefold() == "sim_inventory" and "product_id" in available:
+                    canonical_sku_keys = [available["product_id"]]
+                else:
+                    canonical_sku_keys = sku_columns
+
+                expected_sku = sku.strip().casefold()
+                expected_store = store_id.strip().casefold() if store_id else None
+                scoped_rows = []
+                for row in fetched:
+                    row_lookup = {str(key).casefold(): value for key, value in row.items()}
+                    sku_matches = any(
+                        row_lookup.get(str(key).casefold()) is not None
+                        and str(row_lookup[str(key).casefold()]).strip().casefold() == expected_sku
+                        for key in canonical_sku_keys
+                    )
+                    if not sku_matches:
+                        continue
+                    if expected_store is not None:
+                        actual_store = next(
+                            (row_lookup.get(key) for key in ("store_id", "store_code", "location_id") if row_lookup.get(key) is not None),
+                            None,
+                        )
+                        if actual_store is None or str(actual_store).strip().casefold() != expected_store:
+                            continue
+                    scoped_rows.append(row)
+                return scoped_rows
 
     DECISION_TABLE = "sim_decision_feed"
 
