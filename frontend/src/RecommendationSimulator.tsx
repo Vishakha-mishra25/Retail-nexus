@@ -33,6 +33,10 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
   const raw = riskContext?.raw ?? riskContext?.source_record ?? recommendation?.source_record ?? recommendation?.raw ?? {};
   const sku = String(recommendation?.sku ?? riskContext?.sku ?? selectedSku ?? get(raw, ["sku", "sku_id", "product_sku", "product_id", "item_sku"]) ?? "");
   const storeId = String(recommendation?.store_id ?? riskContext?.store_id ?? get(raw, ["store_id", "store_code", "location_id"]) ?? "");
+  const investigationEvidence = recommendation?.investigation_evidence ?? {};
+  const campaignScenario = investigationEvidence?.calculated_scenario ?? {};
+  const campaignPoSummary = investigationEvidence?.purchase_order_summary ?? {};
+  const campaignPoExamples: any[] = Array.isArray(campaignPoSummary?.outstanding_po_examples) ? campaignPoSummary.outstanding_po_examples : [];
   const selectedPoId = String(recommendation?.po_id ?? get(raw, ["po_id", "purchase_order_id"]) ?? riskContext?.po_id ?? "");
   const [inputs, setInputs] = useState<Inputs | null>(null);
   const [loading, setLoading] = useState(false);
@@ -71,7 +75,12 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
     const inventoryRows = [...(ds.inventory_risk ?? []), ...(ds.sim_inventory ?? [])];
     const poRows = [...(ds.purchase_order_analytics ?? []), ...(ds.sim_purchase_orders ?? [])];
     const skuKeys = ["sku", "sku_id", "product_sku", "product_id", "item_sku"];
-    const exactSku = (r: any) => String(get(r, skuKeys) ?? "").trim().toLowerCase() === sku.trim().toLowerCase();
+    // A row may carry both a sellable SKU and a different product-master ID.
+    // Match any explicit SKU alias instead of trusting whichever alias appears first.
+    const exactSku = (r: any) => skuKeys.some(key => {
+      const value = get(r, [key]);
+      return value !== undefined && String(value).trim().toLowerCase() === sku.trim().toLowerCase();
+    });
     const productMatches = productRows.filter(exactSku);
     const product = productMatches.find(r => get(r, ["selling_price", "current_selling_price", "avg_selling_price", "unit_price", "price"]) !== undefined || get(r, ["unit_cost", "avg_unit_cost", "cost_price"]) !== undefined) ?? productMatches[0];
     const inventoryMatches = inventoryRows.filter(r => exactSku(r) && (!storeId || storeId === "—" || String(get(r, ["store_id", "store_code", "location_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase()));
@@ -81,7 +90,7 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
     // a fallback when the inputs endpoint returns no matching rows (e.g. legacy IDs).
     const campaignRiskRows = ds.campaign_risk_analysis ?? [];
     const campaignRisk = campaignRiskRows.find((r:any) =>
-      String(get(r, ["product_id"]) ?? "").trim().toLowerCase() === sku.trim().toLowerCase() &&
+      exactSku(r) &&
       (!storeId || String(get(r, ["store_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase())
     );
     // Campaign/Gold records provide campaign context, but the latest exact
@@ -95,11 +104,12 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
     };
     // Daily simulation sales are exact SKU/store records; legacy aggregated sales remain excluded.
     const salesMatches: any[] = (ds.sim_sales_daily ?? []).filter(r => exactSku(r) && (!storeId || storeId === "—" || String(get(r, ["store_id"]) ?? "").trim().toLowerCase() === storeId.trim().toLowerCase()));
-    const price = num(get(product, ["selling_price", "current_selling_price", "avg_selling_price", "unit_price", "price"]) ?? get(inventoryEvidence, ["selling_price", "unit_price", "price"]));
-    const cost = num(get(product, ["unit_cost", "avg_unit_cost", "cost_price"]) ?? get(inventoryEvidence, ["unit_cost", "cost_price"]));
+    const price = num(campaignScenario?.regular_price) ?? num(get(product, ["selling_price", "current_selling_price", "avg_selling_price", "unit_price", "price"]) ?? get(inventoryEvidence, ["selling_price", "unit_price", "price"]));
+    const cost = num(campaignScenario?.unit_cost) ?? num(get(product, ["unit_cost", "avg_unit_cost", "cost_price"]) ?? get(inventoryEvidence, ["unit_cost", "cost_price"]));
     const stock = num(get(inventoryEvidence, ["stock_quantity", "on_hand_quantity", "available_stock"]));
     const availableAfterIncoming = num(get(inventoryEvidence, ["available_after_incoming"]));
-    const explicitShortage = num(get(inventoryEvidence, ["projected_shortage_units", "reorder_gap_units", "shortage_quantity", "stockout_units", "demand_gap_units"]));
+    const explicitShortage = num(campaignScenario?.campaign_units_at_risk_estimate) ??
+      num(get(inventoryEvidence, ["projected_shortage_units", "reorder_gap_units", "shortage_quantity", "stockout_units", "demand_gap_units"]));
     const reorderLevel = num(get(inventoryEvidence, ["reorder_level", "reorder_point", "minimum_stock"]));
     const promoDemand = num(get(inventoryEvidence, ["promotional_demand", "planned_quantity", "forecast_demand", "projected_demand"]));
     const baselineDemand = num(get(inventoryEvidence, ["baseline_demand", "baseline_demand_units"]));
@@ -107,25 +117,46 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
       ? Math.max(0, baselineDemand + promoDemand - stock)
       : undefined;
     const shortage = explicitShortage ?? calculatedCampaignShortage ?? (stock !== undefined && reorderLevel !== undefined ? Math.max(0, reorderLevel - stock) : undefined);
-    const expectedDelivery = get(inventoryEvidence, ["next_delivery_date", "next_expected_delivery"]) ?? get(poMatches[0], ["expected_delivery_date"]) ?? get(raw, ["next_expected_delivery"]);
+    const expectedDelivery = campaignPoSummary?.earliest_expected_delivery_date ??
+      get(campaignPoExamples[0], ["expected_delivery_date", "expected_date", "delivery_date"]) ??
+      get(inventoryEvidence, ["next_delivery_date", "next_expected_delivery"]) ??
+      get(poMatches[0], ["expected_delivery_date", "expected_date", "delivery_date"]) ??
+      get(raw, ["next_expected_delivery"]);
     const sourceRisk = get(inventoryEvidence, ["inventory_risk_level", "promotion_risk", "campaign_risk_level"]) ?? get(poMatches[0], ["po_risk_level", "delivery_risk"]);
     const sourceDate = get(inventoryEvidence, ["as_of_date", "snapshot_date"]);
-    const supplier = get(poMatches[0], ["supplier_name", "supplier_id"]) ?? get(raw, ["supplier_name", "supplier_id"]);
-    const poId = get(poMatches[0], ["po_id"]) ?? get(raw, ["po_id"]);
-    const overdueQuantity = poMatches.reduce((sum, row) => {
-      const isDelayed = String(get(row, ["order_status", "po_status", "status"]) ?? "").toUpperCase().includes("DELAY");
-      return sum + (isDelayed ? (num(get(row, ["outstanding_quantity"])) ?? 0) : 0);
-    }, 0) || (num(get(raw, ["overdue_quantity"])) ?? 0);
+    const exampleSuppliers = [...new Set(campaignPoExamples.map(row => get(row, ["supplier", "supplier_name", "supplier_id"])).filter(Boolean).map(String))];
+    const supplier = exampleSuppliers.join(", ") || (Array.isArray(campaignPoSummary?.supplier_names) ? campaignPoSummary.supplier_names.join(", ") : "") ||
+      get(poMatches[0], ["supplier_name", "supplier_id"]) || get(raw, ["supplier_name", "supplier_id"]);
+    const examplePoIds = [...new Set(campaignPoExamples.map(row => get(row, ["po_id", "purchase_order_id"])).filter(Boolean).map(String))];
+    const poId = examplePoIds.join(", ") || get(poMatches[0], ["po_id", "purchase_order_id"]) || get(raw, ["po_id", "purchase_order_id"]);
+    const overdueQuantity = num(campaignPoSummary?.delayed_outstanding_units) ?? (
+      poMatches.reduce((sum, row) => {
+        const status = String(get(row, ["order_status", "po_status", "status", "delivery_status"]) ?? "").toUpperCase();
+        const isDelayed = /DELAY|OVERDUE|LATE/.test(status);
+        return sum + (isDelayed ? (num(get(row, ["outstanding_quantity", "open_quantity", "remaining_quantity"])) ?? 0) : 0);
+      }, 0) || (num(get(raw, ["overdue_quantity"])) ?? 0)
+    );
+    const outstandingPoCount = num(campaignPoSummary?.outstanding_po_count) ?? poMatches.filter(row =>
+      (num(get(row, ["outstanding_quantity", "open_quantity", "remaining_quantity"])) ?? 0) > 0
+    ).length;
+    const outstandingPoUnits = num(campaignPoSummary?.outstanding_units) ?? poMatches.reduce((sum, row) =>
+      sum + (num(get(row, ["outstanding_quantity", "open_quantity", "remaining_quantity"])) ?? 0), 0);
+    const poRowsReturned = num(campaignPoSummary?.rows_returned) ?? poMatches.length;
+    const poStatus = outstandingPoCount > 0
+      ? `${outstandingPoCount} outstanding PO${outstandingPoCount === 1 ? "" : "s"} · ${outstandingPoUnits.toLocaleString("en-IN")} units`
+      : poRowsReturned > 0 ? "No outstanding PO" : "PO evidence unavailable";
     const dailyDemand = num(get(inventoryEvidence, ["avg_daily_units_28d", "avg_daily_demand", "daily_demand"]));
-    const campaignDiscountPct = num(get(inventoryEvidence, ["planned_discount_pct", "discount_pct", "promotion_discount_pct"]));
-    const discountedPrice = price !== undefined && campaignDiscountPct !== undefined
+    const campaignDiscountPct = num(campaignScenario?.planned_discount_pct) ?? num(get(inventoryEvidence, ["planned_discount_pct", "discount_pct", "promotion_discount_pct"]));
+    const discountedPrice = num(campaignScenario?.discounted_price) ?? (price !== undefined && campaignDiscountPct !== undefined
       ? price * (1 - Math.max(0, Math.min(100, campaignDiscountPct)) / 100)
-      : price;
+      : price);
     const salesUnits = salesMatches.reduce((sum, row) => sum + (num(get(row, ["units_sold"])) ?? 0), 0);
     const salesRevenue = salesMatches.reduce((sum, row) => sum + (num(get(row, ["total_revenue"])) ?? 0), 0);
     const inferredPrice = salesUnits > 0 && salesRevenue > 0 ? salesRevenue / salesUnits : undefined;
     const recommendedDate = recommendation?.recommended_date ?? recommendation?.alternative_date ?? recommendation?.evidence?.recommended_date;
-    return { product, productMatches, inventory: inventoryEvidence, inventoryMatches, poMatches, salesMatches, price: price ?? inferredPrice, discountedPrice: price !== undefined ? discountedPrice : inferredPrice, campaignDiscountPct, cost, stock, availableAfterIncoming, shortage, promoDemand, sourceRisk, sourceDate, expectedDelivery, supplier, poId, recommendedDate, overdueQuantity, dailyDemand, salesUnits, salesRevenue };
+    const resolvedPrice = price ?? inferredPrice;
+    const resolvedDiscountedPrice = num(campaignScenario?.discounted_price) ?? (price !== undefined ? discountedPrice : inferredPrice);
+    return { product, productMatches, inventory: inventoryEvidence, inventoryMatches, poMatches, salesMatches, price: resolvedPrice, discountedPrice: resolvedDiscountedPrice, campaignDiscountPct, cost, stock, availableAfterIncoming, shortage, promoDemand, sourceRisk, sourceDate, expectedDelivery, supplier, poId, poStatus, outstandingPoCount, outstandingPoUnits, poRowsReturned, overdueQuantity, dailyDemand, salesUnits, salesRevenue, recommendedDate, campaignScenario };
   }, [inputs, sku, storeId, selectedPoId, recommendation]);
 
   const impactModel = useMemo(() => {
@@ -180,6 +211,7 @@ export default function RecommendationSimulator({ onNavigate, selectedSku, riskC
       <div className="panel-heading"><div><h2>Risk being resolved</h2><p>Original issue carried forward from Promotion Risk Centre and AI Investigation.</p></div><span className={`risk-pill ${String(riskContext?.severity ?? recommendation?.priority ?? "medium").toLowerCase()}`}>{riskContext?.severity ?? recommendation?.priority ?? "REVIEW"}</span></div>
       <h3 style={{ margin: "8px 0" }}>{riskTitle}</h3>
       <p style={{ color: "#64748b", margin: 0 }}>Risk ID: <b>{text(riskContext?.id ?? recommendation?.id)}</b> · SKU: <b>{text(sku)}</b> · Store: <b>{text(storeId)}</b></p>
+      <p style={{ color: "#64748b", margin: "8px 0 0" }}>Supplier: <b>{text(evidence.supplier, "Supplier data unavailable")}</b> · PO: <b>{text(evidence.poId, evidence.outstandingPoCount > 0 ? "PO ID not supplied" : evidence.poRowsReturned > 0 ? "No outstanding PO" : "PO evidence unavailable")}</b> · <b>{text(evidence.poStatus, "PO status unavailable")}</b> · Expected delivery: <b>{text(evidence.expectedDelivery, evidence.outstandingPoCount > 0 ? "ETA not supplied" : "ETA unavailable")}</b></p>
       <div className="sim-decision-brief">
         <div className="sim-decision-brief-heading"><span>DECISION CARRIED FORWARD FROM AI INVESTIGATION</span><span className="sim-priority">{text(selectedAction?.priority ?? recommendation?.priority ?? riskContext?.severity, "HIGH")}</span></div>
         {remediationPlan.length > 1 && <label className="sim-action-select">Scenario intervention<select value={selectedActionIndex} onChange={e=>{setSelectedActionIndex(Number(e.target.value));setApplied(false);}}>{remediationPlan.map((item:any,index:number)=><option value={index} key={`${index}-${item.agent_name}`}>{index+1}. {item.action}</option>)}</select></label>}
