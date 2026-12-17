@@ -19,6 +19,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const [agentError,setAgentError]=useState("");
   const [agentRun,setAgentRun]=useState(false);
   const [analysisResult,setAnalysisResult]=useState<any>(null);
+  const [analysisEvidence,setAnalysisEvidence]=useState<any>(null);
   const [analysisSource,setAnalysisSource]=useState<string>("");
 
   const raw=risk?.raw??{};
@@ -39,6 +40,24 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const cause=String(val(risk,["cause"],"The connected source record does not provide a root-cause narrative."));
   const recommendation=String(val(risk,["next"],"Review the source evidence and validate an appropriate operational action."));
   const context=useMemo(()=>({risk_id:riskId,sku,product,campaign,severity,exposure,source_record:raw}),[riskId,sku,product,campaign,severity,exposure,raw]);
+  const scenario=analysisEvidence?.calculated_scenario ?? null;
+  const poEvidence=analysisEvidence?.purchase_order_summary ?? null;
+  const reconciliation=analysisEvidence?.calculation_reconciliation ?? null;
+  const displayStock=analysisEvidence ? scenario?.starting_stock_units : stock;
+  const displayShortage=analysisEvidence ? scenario?.stock_shortfall_units : shortage;
+  const displayExposure=analysisEvidence ? scenario?.campaign_revenue_at_risk_estimate : exposure;
+  const displayCoverage=analysisEvidence
+    ? (scenario?.starting_stock_units !== null && scenario?.starting_stock_units !== undefined && scenario?.average_daily_demand_units > 0
+        ? Number(scenario.starting_stock_units) / Number(scenario.average_daily_demand_units)
+        : null)
+    : coverage;
+  const canSimulate=Boolean(agentRun) && (
+    !campaignId || (
+      reconciliation?.status !== "MISMATCH"
+      && scenario?.starting_stock_units !== null
+      && scenario?.starting_stock_units !== undefined
+    )
+  );
 
   const investigationKey = `rn_ai_investigation_v3:${sku}:${storeId}:${campaignId || riskId}`;
 
@@ -49,6 +68,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     setAgentError("");
     setFindings([]);
     setAnalysisResult(null);
+    setAnalysisEvidence(null);
     setAnalysisSource("");
     setAgentRun(false);
     if (!risk || !sku || sku === "—") return;
@@ -58,6 +78,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       const cached = JSON.parse(saved);
       setFindings(Array.isArray(cached.findings) ? cached.findings : []);
       setAnalysisResult(cached.ai_investigation ?? null);
+      setAnalysisEvidence(cached.evidence ?? null);
       setAnalysisSource(cached.analysis_source ?? "Saved investigation");
       setAgentRun(true);
     } catch { /* Ignore malformed or expired browser cache. */ }
@@ -69,6 +90,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     try{
       let findingsRows: AgentFinding[] = [];
       let aiResult: any = null;
+      let evidenceResult: any = null;
       let source = "SKU-scoped seven-agent analysis";
       if(campaignId){
         const response=await fetch(`${API_BASE}/api/v1/agents/campaign-investigation/${encodeURIComponent(campaignId)}`,{
@@ -84,6 +106,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
         aiResult=data.ai_investigation
           ? {...data.ai_investigation, _execution: data.execution ?? {}}
           : null;
+        evidenceResult=data.evidence ? {...data.evidence, evidence_status:data.evidence_status ?? "NOT_REPORTED"} : null;
         source=data.execution?.synthesis_status === "FALLBACK_USED"
           ? "Campaign investigation · specialist evidence with rule-based fallback"
           : `Campaign investigation · ${data.execution?.reasoning_provider??"specialist analysis"}`;
@@ -99,9 +122,9 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           .filter((f:any)=>String(f.sku??f.product_id??f.evidence?.source_record?.sku??f.evidence?.source_record?.product_id??f.evidence?.sku??"").toLowerCase()===sku.toLowerCase());
         source="SKU-scoped deterministic specialist analysis";
       }
-      const saved={findings:findingsRows,ai_investigation:aiResult,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
+      const saved={findings:findingsRows,ai_investigation:aiResult,evidence:evidenceResult,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
       try{sessionStorage.setItem(investigationKey,JSON.stringify(saved));}catch{/* Cache is best-effort; current page state remains available. */}
-      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisSource(source);setAgentRun(true);
+      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisEvidence(evidenceResult);setAnalysisSource(source);setAgentRun(true);
     }catch(e){setAgentError(e instanceof Error?e.message:"Unable to complete the investigation");}
     finally{setAgentLoading(false);}
   }
@@ -139,19 +162,41 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   }
   return <div className="investigation-page">
     <div className="investigation-back"><button onClick={()=>onNavigate("Promotion Risk Centre")}>← Back to Promotion Risk Centre</button></div>
-    <div className="investigation-heading"><div><div className="investigation-title"><span className={`risk-pill ${severity.toLowerCase()}`}>{severity}</span><h1>Risk Investigation: {risk?.title??product}</h1></div><p><strong>{riskId}</strong> · Affected SKU: <b>{sku}</b> · Campaign / Store: <b>{campaign}</b></p></div><div className="investigation-heading-actions"><button className="secondary-button" onClick={()=>void runInvestigation()} disabled={agentLoading}>{agentLoading?"Running agents…":agentRun?"↻ Re-investigate":"▶ Run 7-Agent Investigation"}</button><button className="primary-button" onClick={openSimulator} disabled={!agentRun}>⚗ &nbsp; Simulate AI Recommendation</button></div></div>
+    <div className="investigation-heading"><div><div className="investigation-title"><span className={`risk-pill ${severity.toLowerCase()}`}>{severity}</span><h1>Risk Investigation: {risk?.title??product}</h1></div><p><strong>{riskId}</strong> · Affected SKU: <b>{sku}</b> · Campaign / Store: <b>{campaign}</b></p></div><div className="investigation-heading-actions"><button className="secondary-button" onClick={()=>void runInvestigation()} disabled={agentLoading}>{agentLoading?"Running agents…":agentRun?"↻ Re-investigate":"▶ Run 7-Agent Investigation"}</button><button className="primary-button" onClick={openSimulator} disabled={!canSimulate} title={!canSimulate ? "Resolve evidence reconciliation and verify inventory before simulation." : "Open recommendation simulator"}>⚗ &nbsp; Simulate AI Recommendation</button></div></div>
     <div className="investigation-layout"><div className="investigation-main">
       <section className="panel investigation-summary"><div className="investigation-kpis">
-        <div><span>Potential Exposure</span><strong className="red-text">{money(exposure)}</strong></div>
-        <div><span>On-Hand Stock</span><strong>{String(stock)}</strong></div>
-        <div><span>Shortage / Coverage</span><strong>{String(shortage)} / {String(coverage)}</strong></div>
-        <div><span>Supplier / PO ETA</span><strong className="orange-text">{supplier} · {po} · {eta}</strong></div>
-      </div><div className="investigation-cause-grid"><div><h3>Root Cause</h3><p>{cause}</p></div><div><h3>Supporting Evidence</h3><p>Values below are read from the selected Databricks Demo Gold source record. Missing fields are explicitly shown as not supplied.</p><button className="text-link" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"Hide evidence details":"View evidence details"}</button></div></div>
+        <div><span>{scenario ? "Estimated Campaign Revenue at Risk" : "Source-Record Exposure"}</span><strong className="red-text">{displayExposure === null || displayExposure === undefined ? "Not calculable" : money(Number(displayExposure))}</strong></div>
+        <div><span>Validated On-Hand Stock</span><strong>{displayStock === null || displayStock === undefined ? "Not verified" : String(displayStock)}</strong></div>
+        <div><span>Calculated Shortfall / Coverage</span><strong>{displayShortage === null || displayShortage === undefined ? "Not calculable" : String(displayShortage)} / {displayCoverage === null || displayCoverage === undefined ? "Not calculable" : String(displayCoverage)}</strong></div>
+        <div><span>SKU/Store PO Position</span><strong className="orange-text">{poEvidence ? `${poEvidence.delayed_po_count} delayed POs · ${poEvidence.delayed_outstanding_units} delayed units` : `${supplier} · ${po} · ${eta}`}</strong></div>
+      </div><div className="investigation-cause-grid"><div><h3>Root Cause</h3><p>{analysisResult?.root_cause ?? cause}</p></div><div><h3>Supporting Evidence</h3><p>{analysisEvidence ? "Values below use validated SKU/store operational evidence and are reconciled against the campaign-risk source. Missing or conflicting fields are explicitly identified." : "Values below are read from the selected Databricks Demo Gold source record. Missing fields are explicitly shown as not supplied."}</p><button className="text-link" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"Hide evidence details":"View evidence details"}</button></div></div>
       {showEvidence&&<div className="evidence-detail"><b>Connected source evidence</b><ul><li>Source: {risk?.source??"Databricks Demo Gold"}</li><li>Product / SKU: {product} · {sku}</li><li>Stock quantity: {String(stock)}</li><li>Shortage quantity: {String(shortage)}</li><li>Coverage: {String(coverage)}</li><li>Purchase order: {po}</li><li>Supplier: {supplier}</li><li>Expected delivery: {eta}</li><li>Source record fields: {Object.keys(raw).join(", ")||"No source record selected"}</li></ul><pre className="evidence-json" style={{marginTop:10,padding:12,maxHeight:280,overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#fff",border:"1px solid #e2e9ed",borderRadius:8,color:"#334155",fontSize:12,lineHeight:1.55}}>{JSON.stringify(raw,null,2)}</pre></div>}
       </section>
+      {analysisEvidence && <section className="panel evidence-reconciliation-panel">
+        <div className="agent-panel-heading">
+          <div><h2>Evidence & Calculation Reconciliation</h2><p>Validated against the selected campaign SKU and store before AI synthesis.</p></div>
+          <span className="consensus-tag">{analysisEvidence.scope_validation?.status === "PASSED" ? "SKU/store scope passed" : "Validation unavailable"}</span>
+        </div>
+        <div className="investigation-kpis">
+          <div><span>Starting Stock</span><strong>{scenario?.starting_stock_units ?? "Not supplied"}</strong></div>
+          <div><span>Baseline Demand</span><strong>{scenario?.baseline_demand_units ?? "Not calculable"}</strong></div>
+          <div><span>Campaign Units</span><strong>{scenario?.planned_campaign_units ?? "Not supplied"}</strong></div>
+          <div><span>Required Stock</span><strong>{scenario?.required_stock_units ?? "Not calculable"}</strong></div>
+        </div>
+        <div className="investigation-kpis">
+          <div><span>Recalculated Projected Stock</span><strong>{scenario?.projected_stock_after_baseline_and_campaign ?? "Not calculable"}</strong></div>
+          <div><span>Stock Shortfall</span><strong>{scenario?.stock_shortfall_units ?? "Not calculable"}</strong></div>
+          <div><span>Inventory Snapshot</span><strong>{analysisEvidence.scope_validation?.inventory_snapshot_date ?? "Date not supplied"}</strong></div>
+          <div><span>Validated Source Rows</span><strong>{`${analysisEvidence.scope_validation?.inventory_rows_validated ?? 0} inv · ${analysisEvidence.scope_validation?.sales_rows_validated ?? 0} sales · ${analysisEvidence.scope_validation?.purchase_order_rows_validated ?? 0} PO`}</strong></div>
+        </div>
+        {reconciliation?.status === "MISMATCH" && <div className="risk-empty"><b>Source reconciliation required ({(reconciliation.mismatch_fields ?? []).join(", ")}):</b> Gold projected stock {reconciliation.reported_projected_stock_units ?? "not supplied"} vs recalculated {reconciliation.recalculated_projected_stock_units ?? "not calculable"} units; Gold delayed POs {reconciliation.reported_delayed_po_count ?? "not supplied"} vs validated {reconciliation.validated_delayed_po_count ?? "not available"}; Gold delayed units {reconciliation.reported_delayed_po_units ?? "not supplied"} vs validated {reconciliation.validated_delayed_po_units ?? "not available"}. Campaign approval and Simulator handoff remain on hold until reconciled.</div>}
+        {scenario && (scenario.starting_stock_units === null || scenario.starting_stock_units === undefined) && <div className="risk-empty"><b>Inventory unavailable:</b> a validated on-hand quantity was not returned for this SKU/store. Simulator handoff remains disabled until inventory is verified.</div>}
+        {poEvidence && <p><b>Purchase orders:</b> {poEvidence.rows_returned} records reviewed; {poEvidence.outstanding_po_count} open POs with {poEvidence.outstanding_units} outstanding units; {poEvidence.delayed_po_count} delayed POs with {poEvidence.delayed_outstanding_units} delayed units. Earliest expected delivery: {poEvidence.earliest_expected_delivery_date ?? "Not supplied"}. Open PO quantities are not counted as on-hand stock.</p>}
+        <p className="muted">Campaign revenue at risk is an estimate, capped at planned campaign units. Campaign revenue and gross profit assume all planned units sell at the planned discounted price. No demand uplift is assumed.</p>
+      </section>}
       <section className="panel agent-investigation-panel">
         <div className="agent-panel-heading">
-          <div><h2>Seven-Agent Coordinated Investigation</h2><p>Saved results load when you return. Select Re-investigate to fetch fresh evidence and rerun all seven agents for this SKU and campaign.</p></div>
+          <div><h2>Seven-Agent Coordinated Investigation</h2><p>Run once for the selected SKU and campaign. Results are saved for this session and reused when you return.</p></div>
           <span className="consensus-tag">{agentLoading ? "Running agents…" : agentRun ? `${findings.length} agent results saved` : "Investigation not run"}</span>
         </div>
         {agentError && <div className="risk-empty">Could not retrieve agent findings: {agentError}</div>}

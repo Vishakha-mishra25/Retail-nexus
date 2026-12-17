@@ -31,6 +31,72 @@ class CampaignInvestigationService:
 
 
     @staticmethod
+    def _first_number(*values: Any) -> float | None:
+        for value in values:
+            if value is None or value == "":
+                continue
+            try:
+                return float(value)
+            except (TypeError, ValueError):
+                continue
+        return None
+
+    @staticmethod
+    def _row_value(row: dict[str, Any] | None, *keys: str) -> Any:
+        if not row:
+            return None
+        lookup = {str(key).casefold(): value for key, value in row.items()}
+        for key in keys:
+            value = lookup.get(key.casefold())
+            if value is not None and value != "":
+                return value
+        return None
+
+    @classmethod
+    def _row_sku(cls, row: dict[str, Any]) -> str:
+        value = cls._row_value(row, "sku_id", "sku", "product_sku", "item_sku", "product_id")
+        return str(value).strip() if value is not None else ""
+
+    @classmethod
+    def _validate_scope(cls, rows: list[dict[str, Any]], sku: str, store: str, source: str) -> list[dict[str, Any]]:
+        """Fail closed if operational evidence is not explicitly for the selected SKU/store."""
+        mismatches = []
+        for row in rows:
+            row_sku = cls._row_sku(row)
+            row_store = cls._row_value(row, "store_id", "store_code", "location_id")
+            if row_sku.casefold() != sku.casefold() or row_store is None or str(row_store).strip().casefold() != store.casefold():
+                mismatches.append({"sku": row_sku or "UNVERIFIED", "store": str(row_store) if row_store is not None else "UNVERIFIED"})
+        if mismatches:
+            raise ValueError(
+                f"Campaign evidence scope validation failed for {source}: expected SKU {sku} at store {store}; "
+                f"mismatched or unverified rows: {mismatches[:5]}"
+            )
+        return rows
+
+    @classmethod
+    def _latest_inventory(cls, rows: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
+        if not rows:
+            return {}, None
+        date_keys = ("snapshot_date", "inventory_snapshot_date", "inventory_date", "as_of_date", "snapshot_at", "updated_at", "created_at")
+        dated = []
+        for row in rows:
+            raw_date = cls._row_value(row, *date_keys)
+            if raw_date is not None:
+                dated.append((str(raw_date)[:19], row))
+        if not dated:
+            if len(rows) > 1:
+                raise ValueError("Multiple inventory rows were returned without snapshot dates; a reliable latest stock value cannot be selected.")
+            return rows[0], None
+        latest_date = max(item[0] for item in dated)
+        latest_rows = [row for row_date, row in dated if row_date == latest_date]
+        if len(latest_rows) > 1:
+            stock_values = {str(cls._row_value(row, "stock_quantity", "on_hand_quantity", "available_stock")) for row in latest_rows}
+            demand_values = {str(cls._row_value(row, "avg_daily_units_28d", "average_daily_demand", "avg_daily_demand")) for row in latest_rows}
+            if len(stock_values) > 1 or len(demand_values) > 1:
+                raise ValueError(f"Conflicting inventory snapshots exist for the selected SKU/store on {latest_date}.")
+        return latest_rows[0], latest_date
+
+    @staticmethod
     def _parse_model_json(content: Any) -> dict[str, Any] | None:
         """Parse a JSON object from Claude output, including fenced or prefixed text."""
         if isinstance(content, dict):
@@ -65,8 +131,16 @@ class CampaignInvestigationService:
         po = evidence.get("purchase_order_summary") or {}
         projected = calc.get("projected_stock_after_baseline_and_campaign")
         stock = inv.get("stock_quantity")
-        overdue_count = int(po.get("overdue_po_count") or 0)
-        if projected is None or stock is None:
+        overdue_count = int(po.get("delayed_po_count") or po.get("overdue_po_count") or 0)
+        reconciliation = evidence.get("calculation_reconciliation") or {}
+        if reconciliation.get("status") == "MISMATCH":
+            priority = "HIGH"
+            action = "Place the campaign decision on hold and reconcile the conflicting Gold projection against the validated SKU/store inventory calculation before approving or simulating an action."
+            cause = (
+                f"The stored projection ({reconciliation.get('reported_projected_stock_units')} units) "
+                f"does not match the recalculated projection ({reconciliation.get('recalculated_projected_stock_units')} units)."
+            )
+        elif projected is None or stock is None:
             priority = "MEDIUM"
             action = "Verify the latest store inventory and supplier delivery commitments before approving this campaign."
             cause = "The available inventory evidence is insufficient to calculate reliable post-campaign stock."
@@ -85,7 +159,7 @@ class CampaignInvestigationService:
         return {
             "priority": priority,
             "root_cause": cause,
-            "business_impact": "This is an estimate based on recorded inventory, historical average demand and planned campaign quantity; it is not realized revenue or a guaranteed loss.",
+            "business_impact": "The campaign decision should remain on hold until evidence is reconciled. Any revenue or margin impact is a scenario estimate, not realized loss or guaranteed savings.",
             "what_happens_if_no_action": "The campaign may proceed without resolving the identified stock or supplier uncertainty. Actual sales impact cannot be confirmed from the available snapshot alone.",
             "recommended_action": action,
             "prevention_plan": [
@@ -108,8 +182,12 @@ class CampaignInvestigationService:
         if not plans:
             raise LookupError(f"Campaign {campaign_id} was not found in marketing_campaign_plan_sim.")
         campaign = plans[0]
-        # Campaign rows keep product-master identity and sellable SKU separately.
-        # Inventory, sales and PO evidence must be queried with sku_id, not product_id.
+        try:
+            campaign_risk_rows = self._rows("demo_gold", "campaign_risk_analysis", "campaign_id", campaign_id, 5)
+        except Exception:
+            campaign_risk_rows = []
+        campaign_risk = campaign_risk_rows[0] if campaign_risk_rows else {}
+        # product_id is the product-master key; sku_id is the sellable operational SKU.
         product_id = str(campaign.get("product_id") or "").strip()
         sku = str(campaign.get("sku_id") or campaign.get("sku") or product_id).strip()
         store = str(campaign.get("store_id") or "").strip()
@@ -117,56 +195,226 @@ class CampaignInvestigationService:
             raise ValueError("Campaign is missing sku_id (or legacy product_id) or store_id; investigation cannot safely continue.")
 
         products = self._rows("bronze", "sim_products", "product_id", product_id or sku, 10)
-        inventory = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, store, 1000)
+        inventory_rows = self.repository.get_simulator_rows("bronze", "sim_inventory", sku, store, 1000)
         sales = self.repository.get_simulator_rows("bronze", "sim_sales_daily", sku, store, 1000)
         purchase_orders = self.repository.get_simulator_rows("bronze", "sim_purchase_orders", sku, store, 1000)
-        product = products[0] if products else {}
-        inv = inventory[0] if inventory else {}
 
-        # Summarize only observed rows; never infer a forecast or availability from missing records.
+        # Validate every operational record before any agent or LLM can consume it.
+        self._validate_scope(inventory_rows, sku, store, "bronze.sim_inventory")
+        self._validate_scope(sales, sku, store, "bronze.sim_sales_daily")
+        self._validate_scope(purchase_orders, sku, store, "bronze.sim_purchase_orders")
+        inv, inventory_snapshot_date = self._latest_inventory(inventory_rows)
+        product = products[0] if products else {}
+
         sales_units = sum(self._num(r, "units_sold") or 0 for r in sales)
         sales_revenue = sum(self._num(r, "total_revenue") or 0 for r in sales)
         sales_gross_profit = sum(self._num(r, "gross_profit") or 0 for r in sales)
-        outstanding_pos = [r for r in purchase_orders if (self._num(r, "outstanding_quantity") or 0) > 0]
-        overdue_pos = [r for r in outstanding_pos if str(r.get("order_status", "")).upper() in {"DELAYED", "OVERDUE"}]
-        outstanding_qty = sum(self._num(r, "outstanding_quantity") or 0 for r in outstanding_pos)
-        planned_qty = self._num(campaign, "planned_quantity")
-        daily_demand = self._num(inv, "avg_daily_units_28d")
-        stock = self._num(inv, "stock_quantity")
+
+        outstanding_pos = [
+            row for row in purchase_orders
+            if (self._first_number(self._row_value(row, "outstanding_quantity", "open_quantity", "remaining_quantity")) or 0) > 0
+        ]
+        delayed_pos = [
+            row for row in outstanding_pos
+            if str(self._row_value(row, "order_status", "status", "delivery_status") or "").strip().upper()
+            in {"DELAYED", "OVERDUE", "LATE"}
+        ]
+        outstanding_qty = sum(
+            self._first_number(self._row_value(row, "outstanding_quantity", "open_quantity", "remaining_quantity")) or 0
+            for row in outstanding_pos
+        )
+        delayed_qty = sum(
+            self._first_number(self._row_value(row, "outstanding_quantity", "open_quantity", "remaining_quantity")) or 0
+            for row in delayed_pos
+        )
+
+        planned_qty = self._first_number(self._row_value(campaign, "planned_quantity", "planned_units", "campaign_quantity"))
+        daily_demand = self._first_number(self._row_value(inv, "avg_daily_units_28d", "average_daily_demand", "avg_daily_demand"))
+        stock = self._first_number(self._row_value(inv, "stock_quantity", "on_hand_quantity", "available_stock"))
         duration = None
         try:
-            start = date.fromisoformat(str(campaign.get("planned_start_date"))[:10])
-            end = date.fromisoformat(str(campaign.get("planned_end_date"))[:10])
-            duration = (end - start).days + 1
+            start_date = date.fromisoformat(str(self._row_value(campaign, "planned_start_date", "start_date"))[:10])
+            end_date = date.fromisoformat(str(self._row_value(campaign, "planned_end_date", "end_date"))[:10])
+            duration = (end_date - start_date).days + 1
+            if duration <= 0:
+                duration = None
         except (TypeError, ValueError):
             pass
-        baseline_demand = daily_demand * duration if daily_demand is not None and duration else None
-        projected_stock = stock - baseline_demand - planned_qty if stock is not None and baseline_demand is not None and planned_qty is not None else None
-        price = self._num(product, "selling_price") or self._num(inv, "selling_price")
-        cost = self._num(product, "unit_cost") or self._num(inv, "unit_cost")
-        discount = self._num(campaign, "planned_discount_pct")
+
+        baseline_demand = daily_demand * duration if daily_demand is not None and duration is not None else None
+        required_stock = baseline_demand + planned_qty if baseline_demand is not None and planned_qty is not None else None
+        projected_stock = stock - required_stock if stock is not None and required_stock is not None else None
+        stock_shortfall = max(0.0, -projected_stock) if projected_stock is not None else None
+
+        price = self._first_number(self._row_value(product, "selling_price"), self._row_value(inv, "selling_price"))
+        cost = self._first_number(self._row_value(product, "unit_cost"), self._row_value(inv, "unit_cost"))
+        discount = self._first_number(self._row_value(campaign, "planned_discount_pct", "discount_pct"))
+        if discount is not None and not 0 <= discount <= 100:
+            raise ValueError(f"Campaign discount must be between 0 and 100; received {discount}.")
         discounted_price = price * (1 - discount / 100) if price is not None and discount is not None else None
         campaign_revenue = discounted_price * planned_qty if discounted_price is not None and planned_qty is not None else None
         campaign_gp = (discounted_price - cost) * planned_qty if discounted_price is not None and cost is not None and planned_qty is not None else None
 
-        # Keep full evidence available to the UI/API, but send only compact summaries to Claude.
-        # Large raw PO arrays and long sales histories increase latency and token cost without
-        # improving the decision; representative PO rows retain traceable context.
-        po_examples = [{k: r.get(k) for k in ("po_id", "supplier_name", "expected_delivery_date", "order_status", "outstanding_quantity", "delay_days", "snapshot_date")} for r in outstanding_pos[:5]]
+        # The Gold campaign record may contain a precomputed projected-stock value.
+        # Compare it with the independently recalculated Bronze evidence; never silently prefer it.
+        reported_projected = self._first_number(
+            self._row_value(campaign_risk, "projected_stock_with_campaign", "projected_stock_after_baseline_and_campaign", "projected_stock_after_campaign", "projected_stock", "projected_inventory"),
+            self._row_value(campaign, "projected_stock_with_campaign", "projected_stock_after_baseline_and_campaign", "projected_stock_after_campaign", "projected_stock", "projected_inventory"),
+        )
+        reported_stock = self._first_number(self._row_value(campaign_risk, "stock_quantity", "on_hand_quantity", "available_stock"))
+        reported_delayed_units = self._first_number(self._row_value(campaign_risk, "overdue_quantity", "delayed_outstanding_units", "overdue_units"))
+        reported_delayed_count = self._first_number(self._row_value(campaign_risk, "overdue_po_count", "delayed_po_count", "overdue_pos"))
+        projected_delta = reported_projected - projected_stock if reported_projected is not None and projected_stock is not None else None
+        stock_delta = reported_stock - stock if reported_stock is not None and stock is not None else None
+        delayed_units_delta = reported_delayed_units - delayed_qty if reported_delayed_units is not None else None
+        delayed_count_delta = reported_delayed_count - len(delayed_pos) if reported_delayed_count is not None else None
+        mismatch_fields = []
+        if projected_delta is not None and abs(projected_delta) > 0.01:
+            mismatch_fields.append("projected_stock")
+        if stock_delta is not None and abs(stock_delta) > 0.01:
+            mismatch_fields.append("on_hand_stock")
+        if delayed_units_delta is not None and abs(delayed_units_delta) > 0.01:
+            mismatch_fields.append("delayed_po_units")
+        if delayed_count_delta is not None and abs(delayed_count_delta) > 0.01:
+            mismatch_fields.append("delayed_po_count")
+        projection_status = "MISMATCH" if mismatch_fields else (
+            "MATCH" if projected_delta is not None or stock_delta is not None or delayed_units_delta is not None
+            else "NOT_COMPARABLE"
+        )
+
+        po_examples = [
+            {
+                "po_id": self._row_value(row, "po_id", "purchase_order_id"),
+                "supplier": self._row_value(row, "supplier_name", "supplier"),
+                "expected_delivery_date": self._row_value(row, "expected_delivery_date", "expected_date", "delivery_date"),
+                "status": self._row_value(row, "order_status", "status", "delivery_status"),
+                "outstanding_units": self._first_number(self._row_value(row, "outstanding_quantity", "open_quantity", "remaining_quantity")),
+                "delay_days": self._row_value(row, "delay_days"),
+            }
+            for row in outstanding_pos[:10]
+        ]
+        po_eta_values = [
+            str(self._row_value(row, "expected_delivery_date", "expected_date", "delivery_date"))
+            for row in outstanding_pos
+            if self._row_value(row, "expected_delivery_date", "expected_date", "delivery_date") is not None
+        ]
+        po_suppliers = sorted({
+            str(self._row_value(row, "supplier_name", "supplier"))
+            for row in outstanding_pos
+            if self._row_value(row, "supplier_name", "supplier") is not None
+        })
+
         evidence = {
-            "campaign": campaign, "product": product, "inventory": inv,
-            "sales_summary": {"rows_returned": len(sales), "observed_units": sales_units, "observed_revenue": sales_revenue, "observed_gross_profit": sales_gross_profit},
-            "purchase_order_summary": {"rows_returned": len(purchase_orders), "outstanding_po_count": len(outstanding_pos), "overdue_po_count": len(overdue_pos), "outstanding_units": outstanding_qty, "overdue_po_rows": po_examples},
-            "calculated_scenario": {"campaign_days": duration, "baseline_demand_units": baseline_demand, "projected_stock_after_baseline_and_campaign": projected_stock, "regular_price": price, "unit_cost": cost, "discounted_price": discounted_price, "campaign_revenue_if_all_planned_units_sell": campaign_revenue, "campaign_gross_profit_if_all_planned_units_sell": campaign_gp},
-            "data_limitations": ["Inventory and sales rows reflect their recorded snapshot/history, not guaranteed future availability.", "Campaign quantity is treated as additional to baseline demand only for this scenario calculation; actual incremental demand uplift is not established.", "Supplier delivery commitments must be checked against their expected dates and the campaign dates.", "Missing data is not imputed."],
+            "selected_scope": {"campaign_id": campaign_id, "product_id": product_id or None, "sku_id": sku, "store_id": store},
+            "scope_validation": {
+                "status": "PASSED",
+                "inventory_rows_validated": len(inventory_rows),
+                "sales_rows_validated": len(sales),
+                "purchase_order_rows_validated": len(purchase_orders),
+                "inventory_snapshot_date": inventory_snapshot_date,
+            },
+            "campaign": campaign,
+            "campaign_risk_summary": campaign_risk,
+            "product": product,
+            "inventory": inv,
+            "sales_summary": {
+                "rows_returned": len(sales), "observed_units": sales_units,
+                "observed_revenue": sales_revenue, "observed_gross_profit": sales_gross_profit,
+            },
+            "purchase_order_summary": {
+                "rows_returned": len(purchase_orders),
+                "outstanding_po_count": len(outstanding_pos),
+                "delayed_po_count": len(delayed_pos),
+                "outstanding_units": outstanding_qty,
+                "delayed_outstanding_units": delayed_qty,
+                "supplier_names": po_suppliers,
+                "earliest_expected_delivery_date": min(po_eta_values) if po_eta_values else None,
+                "outstanding_po_examples": po_examples,
+            },
+            "calculated_scenario": {
+                "campaign_days": duration,
+                "starting_stock_units": stock,
+                "average_daily_demand_units": daily_demand,
+                "baseline_demand_units": baseline_demand,
+                "planned_campaign_units": planned_qty,
+                "required_stock_units": required_stock,
+                "projected_stock_after_baseline_and_campaign": projected_stock,
+                "stock_shortfall_units": stock_shortfall,
+                "regular_price": price,
+                "unit_cost": cost,
+                "planned_discount_pct": discount,
+                "discounted_price": discounted_price,
+                "campaign_revenue_if_all_planned_units_sell": campaign_revenue,
+                "campaign_gross_profit_if_all_planned_units_sell": campaign_gp,
+                "campaign_units_at_risk_estimate": min(stock_shortfall, planned_qty) if stock_shortfall is not None and planned_qty is not None else None,
+                "campaign_revenue_at_risk_estimate": (
+                    min(stock_shortfall, planned_qty) * discounted_price
+                    if stock_shortfall is not None and planned_qty is not None and discounted_price is not None else None
+                ),
+            },
+            "calculation_reconciliation": {
+                "reported_projected_stock_units": reported_projected,
+                "recalculated_projected_stock_units": projected_stock,
+                "projected_stock_difference_units": projected_delta,
+                "reported_on_hand_stock_units": reported_stock,
+                "validated_on_hand_stock_units": stock,
+                "on_hand_stock_difference_units": stock_delta,
+                "reported_delayed_po_units": reported_delayed_units,
+                "validated_delayed_po_units": delayed_qty,
+                "delayed_po_units_difference": delayed_units_delta,
+                "reported_delayed_po_count": reported_delayed_count,
+                "validated_delayed_po_count": len(delayed_pos),
+                "delayed_po_count_difference": delayed_count_delta,
+                "mismatch_fields": mismatch_fields,
+                "status": projection_status,
+                "note": "Gold campaign-risk values are compared with independently calculated Bronze SKU/store evidence. Missing values are not treated as matches.",
+            },
+            "data_limitations": [
+                "Inventory and sales rows reflect recorded snapshots/history, not guaranteed future availability.",
+                "Baseline demand is average daily demand multiplied by campaign duration; this is a planning scenario, not a demand forecast.",
+                "Campaign quantity is treated as additional to baseline demand; no demand uplift or price elasticity is assumed.",
+                "Campaign revenue and gross profit are conditional on all planned units selling at the planned discounted price.",
+                "Campaign revenue at risk is an estimate capped at planned campaign units and assumes the stock shortfall first affects campaign units; actual lost sales are not established.",
+                "Purchase-order counts and units are calculated only from selected SKU/store rows with positive outstanding quantity. Delivery commitments are not treated as available stock until receipt.",
+                "Missing data is not imputed.",
+            ],
         }
 
         findings = self._specialist_findings(campaign, inv, product, sales, purchase_orders, evidence)
+        evidence["evidence_classification"] = {
+            "observed_facts": [
+                "Campaign SKU, store and planned quantity from the selected campaign record.",
+                "Validated inventory snapshot and its recorded on-hand quantity, when available.",
+                "Returned SKU/store sales records and purchase-order records.",
+            ],
+            "calculated_estimates": [
+                "Baseline demand = average daily demand multiplied by campaign duration.",
+                "Required stock = baseline demand plus planned campaign units.",
+                "Projected stock = validated starting stock minus required stock.",
+                "Campaign revenue/gross profit scenarios assume all planned units sell at the planned discounted price.",
+                "Campaign revenue-at-risk estimate is capped at planned campaign units and is not realized lost revenue.",
+            ],
+            "assumptions": [
+                "Campaign units are incremental to baseline demand for this scenario.",
+                "Historical average daily demand is used as a planning baseline, not as a guaranteed forecast.",
+            ],
+            "unavailable_or_unverified": [
+                "Price elasticity and incremental demand uplift.",
+                "Unreceived purchase-order quantities as available stock.",
+                "Store-transfer availability, transfer cost and lead time unless separately evidenced.",
+                "Realized lost sales or guaranteed savings.",
+            ],
+        }
+
         llm_evidence = {
-            "campaign": evidence["campaign"], "product": evidence["product"],
+            "selected_scope": evidence["selected_scope"],
+            "scope_validation": evidence["scope_validation"],
+            "campaign": evidence["campaign"], "campaign_risk_summary": evidence["campaign_risk_summary"], "product": evidence["product"],
             "inventory": evidence["inventory"], "sales_summary": evidence["sales_summary"],
             "purchase_order_summary": evidence["purchase_order_summary"],
             "calculated_scenario": evidence["calculated_scenario"],
+            "calculation_reconciliation": evidence["calculation_reconciliation"],
+            "evidence_classification": evidence["evidence_classification"],
             "data_limitations": evidence["data_limitations"],
         }
         request = LLMRequest(
@@ -175,7 +423,10 @@ class CampaignInvestigationService:
                 "You are Retail Nexus AI powered by Claude. Investigate only the supplied evidence. "
                 "Distinguish observed facts from hypotheses. Never invent demand uplift, current stock, "
                 "delivery promises, savings, or store-transfer availability. If evidence is stale or incomplete, "
-                "make verification the first action. Return compact JSON only."
+                "make verification the first action. If calculation_reconciliation.status is MISMATCH, "
+                "the recommendation MUST hold campaign approval and reconcile the source values; do not use "
+                "the conflicting reported projection as fact. Distinguish PO counts from PO units. "
+                "Do not call outstanding PO units available stock. Return compact JSON only."
             ),
             user_prompt=(
                 "Return ONLY one compact JSON object with exact keys: priority, root_cause, business_impact, "
@@ -210,6 +461,43 @@ class CampaignInvestigationService:
             synthesis_error = f"Claude synthesis unavailable: {str(exc)[:180]}"
             analysis = self._fallback_analysis(evidence, synthesis_error)
 
+        # A model response must never override deterministic evidence gates.
+        if evidence["calculation_reconciliation"]["status"] == "MISMATCH":
+            analysis["priority"] = "HIGH"
+            analysis["root_cause"] = (
+                f"The stored projected-stock value ({reported_projected} units) conflicts with the "
+                f"recalculation from validated SKU/store evidence ({projected_stock} units)."
+            )
+            analysis["recommended_action"] = (
+                "HOLD campaign approval. Reconcile the stored Gold projection with the validated "
+                "SKU/store inventory, baseline-demand and campaign-quantity calculation before approving "
+                "or applying any recommendation."
+            )
+            analysis["business_impact"] = (
+                "The current campaign risk cannot be quantified reliably until the conflicting projection is resolved. "
+                "The calculated shortfall is a planning estimate, not confirmed lost sales."
+            )
+            analysis["what_happens_if_no_action"] = (
+                "The campaign could be approved using inconsistent stock evidence, creating avoidable stockout "
+                "and revenue risk."
+            )
+            analysis["prevention_plan"] = [
+                "Correct or refresh the campaign-level projected-stock source value.",
+                "Confirm the latest physical/on-hand stock for the selected SKU and store.",
+                "Re-run the investigation and simulator only after the projection reconciles.",
+            ]
+            analysis["alternatives"] = [
+                "Keep the campaign on hold until source evidence reconciles.",
+                "Reassess campaign quantity or dates only after validated stock is available.",
+            ]
+            analysis["validation_gate"] = "HOLD_RECONCILIATION_REQUIRED"
+        elif stock is None:
+            analysis["priority"] = "HIGH"
+            analysis["recommended_action"] = (
+                "HOLD campaign approval until a current inventory record for the exact selected SKU and store is available."
+            )
+            analysis["validation_gate"] = "HOLD_INVENTORY_UNAVAILABLE"
+
         is_fallback = bool(synthesis_error)
         return {
             "status": "completed_with_fallback" if is_fallback else "completed",
@@ -226,28 +514,94 @@ class CampaignInvestigationService:
                 "stop_reason": (llm_response.metadata or {}).get("stop_reason") if llm_response else None,
             },
             "agent_findings": findings, "evidence": evidence, "ai_investigation": analysis,
+            "evidence_status": (
+                "RECONCILIATION_REQUIRED" if evidence["calculation_reconciliation"]["status"] == "MISMATCH"
+                else "VALIDATED" if evidence["scope_validation"]["status"] == "PASSED" and stock is not None
+                else "INCOMPLETE"
+            ),
             "requires_human_approval": True,
         }
 
     @staticmethod
     def _specialist_findings(campaign, inventory, product, sales, pos, evidence):
-        stock = inventory.get("stock_quantity")
-        coverage = inventory.get("coverage_days")
-        daily = inventory.get("avg_daily_units_28d")
-        outstanding = [r for r in pos if float(r.get("outstanding_quantity") or 0) > 0]
-        delayed = [r for r in outstanding if str(r.get("order_status", "")).upper() in {"DELAYED", "OVERDUE"}]
-        margin = None
-        price = float(product.get("selling_price") or inventory.get("selling_price") or 0)
-        cost = float(product.get("unit_cost") or inventory.get("unit_cost") or 0)
-        if price:
-            margin = (price - cost) / price * 100
         calc = evidence["calculated_scenario"]
+        po = evidence["purchase_order_summary"]
+        stock = calc.get("starting_stock_units")
+        daily = calc.get("average_daily_demand_units")
+        baseline = calc.get("baseline_demand_units")
+        planned = calc.get("planned_campaign_units")
+        projected = calc.get("projected_stock_after_baseline_and_campaign")
+        shortfall = calc.get("stock_shortfall_units")
+        price = calc.get("regular_price")
+        cost = calc.get("unit_cost")
+        margin = ((price - cost) / price * 100) if price not in (None, 0) and cost is not None else None
+        reconciliation = evidence.get("calculation_reconciliation", {})
+        inventory_notes = [
+            f"Selected scope: SKU {evidence['selected_scope']['sku_id']} at store {evidence['selected_scope']['store_id']}.",
+            f"Validated inventory rows: {evidence['scope_validation']['inventory_rows_validated']}.",
+            f"Latest inventory snapshot: {evidence['scope_validation']['inventory_snapshot_date'] or 'date not supplied'}.",
+            f"Verified on-hand stock: {stock if stock is not None else 'unavailable'}.",
+            f"Average daily demand: {daily if daily is not None else 'unavailable'} units.",
+            f"Baseline demand over campaign duration: {baseline if baseline is not None else 'unavailable'} units.",
+            f"Planned campaign units: {planned if planned is not None else 'unavailable'}.",
+            f"Calculated projected stock: {projected if projected is not None else 'not calculable'} units.",
+        ]
+        if reconciliation.get("status") == "MISMATCH":
+            inventory_notes.append(
+                f"WARNING: stored projection {reconciliation.get('reported_projected_stock_units')} differs from recalculated {reconciliation.get('recalculated_projected_stock_units')} units."
+            )
+        elif stock is None:
+            inventory_notes.append("No validated inventory record is available; do not assume stock availability.")
+        supply_notes = [
+            f"PO records reviewed for selected SKU/store: {po['rows_returned']}.",
+            f"Open PO records with positive outstanding quantity: {po['outstanding_po_count']}.",
+            f"Delayed open PO records: {po['delayed_po_count']}.",
+            f"Outstanding units: {po['outstanding_units']}; delayed outstanding units: {po['delayed_outstanding_units']}.",
+            f"Earliest expected delivery date: {po['earliest_expected_delivery_date'] or 'not supplied'}.",
+            "Outstanding PO quantities are not counted as on-hand stock until received.",
+        ]
+        revenue_notes = [
+            f"Historical sales records reviewed: {evidence['sales_summary']['rows_returned']}.",
+            f"Observed historical revenue: {evidence['sales_summary']['observed_revenue']}.",
+            f"Regular-price gross margin: {margin:.2f}%" if margin is not None else "Unit gross margin: not calculable from supplied price/cost.",
+            f"Campaign revenue if all planned units sell: {calc['campaign_revenue_if_all_planned_units_sell']}.",
+            f"Campaign gross profit if all planned units sell: {calc['campaign_gross_profit_if_all_planned_units_sell']}.",
+            "Campaign revenue and gross profit are conditional scenarios, not guaranteed outcomes.",
+        ]
+        pricing_notes = [
+            f"Planned discount: {calc['planned_discount_pct']}%" if calc.get("planned_discount_pct") is not None else "Planned discount: not supplied.",
+            f"Regular price: {price}; discounted price: {calc['discounted_price']}.",
+            f"Unit cost: {cost}.",
+            "No price-elasticity or incremental demand-uplift evidence was supplied; do not claim that a discount will increase demand.",
+        ]
+        root_notes = [
+            f"Stock required for baseline demand plus campaign quantity: {calc['required_stock_units']} units.",
+            f"Recalculated stock shortfall: {shortfall} units." if shortfall is not None else "Stock shortfall: unavailable because required inputs are missing.",
+            f"Stored-versus-recalculated projection check: {reconciliation.get('status', 'NOT_AVAILABLE')}.",
+            "A stock or PO mismatch is a data-quality/operational risk signal; it is not proof of lost sales.",
+        ]
+        decision_notes = []
+        if reconciliation.get("status") == "MISMATCH" or stock is None:
+            decision_notes.append("Decision gate: HOLD campaign approval until inventory/projection evidence is reconciled.")
+        elif shortfall is not None and shortfall > 0:
+            decision_notes.append("Decision gate: do not approve the current campaign quantity until replenishment or a lower quantity is validated.")
+        else:
+            decision_notes.append("Decision gate: verify supplier and inventory freshness before approval.")
+        decision_notes.extend([
+            "Store transfer, replenishment and campaign postponement are alternatives only after capacity, lead time and cost are verified.",
+            "No operational action is executed automatically.",
+        ])
+        verification_notes = [
+            "Before approval, capture the validated SKU/store inventory snapshot and source timestamp.",
+            "After the approved action, compare actual stock, units sold, revenue and gross margin against the baseline.",
+            "Track the outcome as realized only after actual results are observed; retain the investigation run ID and approval record.",
+        ]
         return [
-            {"agent_id":"INVENTORY_INTELLIGENCE","agent_name":"Inventory Intelligence Agent","observations":[f"Recorded stock: {stock if stock is not None else 'unavailable'}",f"Recorded coverage days: {coverage if coverage is not None else 'unavailable'}",f"Average daily units (28d): {daily if daily is not None else 'unavailable'}",f"Scenario projected stock: {calc['projected_stock_after_baseline_and_campaign'] if calc['projected_stock_after_baseline_and_campaign'] is not None else 'not calculable'}"],"evidence_source":"bronze.sim_inventory"},
-            {"agent_id":"SUPPLY_CHAIN_EXCEPTION","agent_name":"Supply Chain Exception Agent","observations":[f"PO rows reviewed: {len(pos)}",f"Outstanding PO rows: {len(outstanding)}",f"Delayed outstanding PO rows: {len(delayed)}",f"Outstanding units: {sum(float(r.get('outstanding_quantity') or 0) for r in outstanding)}"],"evidence_source":"bronze.sim_purchase_orders"},
-            {"agent_id":"REVENUE_MARGIN_RECOVERY","agent_name":"Revenue & Margin Recovery Agent","observations":[f"Historical sales rows reviewed: {len(sales)}",f"Historical revenue observed: {evidence['sales_summary']['observed_revenue']}",f"Unit gross margin at regular price: {margin if margin is not None else 'not calculable'}%",f"Campaign gross profit scenario: {calc['campaign_gross_profit_if_all_planned_units_sell']}"],"evidence_source":"bronze.sim_sales_daily + bronze.sim_products"},
-            {"agent_id":"PRICING_MARKDOWN","agent_name":"Pricing & Markdown Agent","observations":[f"Planned discount: {campaign.get('planned_discount_pct')}%",f"Regular price: {calc['regular_price']}",f"Discounted price: {calc['discounted_price']}","No price-elasticity evidence was supplied; incremental demand response is unknown."],"evidence_source":"demo_gold.marketing_campaign_plan_sim + bronze.sim_products"},
-            {"agent_id":"ROOT_CAUSE_ANALYSIS","agent_name":"Root-Cause Analysis Agent","observations":["Potential stock pressure is evaluated from recorded stock, baseline demand and planned campaign quantity.","Supplier delay is considered only for PO rows with outstanding quantity and delayed status.","These are contributing signals, not proof of a single causal chain."],"evidence_source":"Cross-functional joined evidence"},
-            {"agent_id":"DECISION_ORCHESTRATION","agent_name":"Decision & Orchestration Agent","observations":["Compare campaign postponement, quantity reduction, discount adjustment, store transfer and replenishment only after checking feasibility.","No operational action is executed automatically."],"evidence_source":"Specialist evidence synthesis"},
-            {"agent_id":"VERIFICATION_LEARNING","agent_name":"Verification & Learning Agent","observations":["Record the approved action, implementation date and post-action stock, sales, revenue and margin.","Expected impact must not be labelled realized until measured."],"evidence_source":"Outcome verification requirements"},
+            {"agent_id":"INVENTORY_INTELLIGENCE","agent_name":"Inventory Intelligence Agent","observations":inventory_notes,"evidence_source":"bronze.sim_inventory"},
+            {"agent_id":"SUPPLY_CHAIN_EXCEPTION","agent_name":"Supply Chain Exception Agent","observations":supply_notes,"evidence_source":"bronze.sim_purchase_orders"},
+            {"agent_id":"REVENUE_MARGIN_RECOVERY","agent_name":"Revenue & Margin Recovery Agent","observations":revenue_notes,"evidence_source":"bronze.sim_sales_daily + bronze.sim_products"},
+            {"agent_id":"PRICING_MARKDOWN","agent_name":"Pricing & Markdown Agent","observations":pricing_notes,"evidence_source":"demo_gold.marketing_campaign_plan_sim + bronze.sim_products"},
+            {"agent_id":"ROOT_CAUSE_ANALYSIS","agent_name":"Root-Cause Analysis Agent","observations":root_notes,"evidence_source":"Validated campaign, inventory and PO evidence"},
+            {"agent_id":"DECISION_ORCHESTRATION","agent_name":"Decision & Orchestration Agent","observations":decision_notes,"evidence_source":"Evidence-gated decision rules"},
+            {"agent_id":"VERIFICATION_LEARNING","agent_name":"Verification & Learning Agent","observations":verification_notes,"evidence_source":"Outcome verification requirements"},
         ]
