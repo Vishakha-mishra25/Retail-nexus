@@ -53,7 +53,7 @@ const agentKey = (name: string) => {
 };
 const money = (v: number | null) => v == null ? "Not quantified" : formatUSD(v);
 
-export default function AgentWorkspace() {
+export default function AgentWorkspace({ authToken }: { authToken: string | null }) {
   const [agentData, setAgentData] = useState<AgentResult | null>(null);
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [approvals, setApprovals] = useState<Approval[]>([]);
@@ -82,9 +82,9 @@ export default function AgentWorkspace() {
     setLoading(true); setError("");
     try {
       const [a, r, p] = await Promise.all([
-        fetch(`${API_BASE}/api/v1/agents/analyze?limit=100`),
-        fetch(`${API_BASE}/api/v1/recommendations`),
-        fetch(`${API_BASE}/api/v1/approvals?limit=100`),
+        fetch(`${API_BASE}/api/v1/agents/analyze?limit=100`, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }),
+        fetch(`${API_BASE}/api/v1/recommendations`, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }),
+        fetch(`${API_BASE}/api/v1/approvals?limit=100`, { headers: authToken ? { Authorization: `Bearer ${authToken}` } : {} }),
       ]);
       // Agent findings are the primary workspace dataset. A secondary
       // recommendations/approvals outage should not blank the whole page.
@@ -107,7 +107,7 @@ export default function AgentWorkspace() {
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to load agent workspace");
     } finally { setLoading(false); }
-  }, []);
+  }, [authToken]);
 
   useEffect(() => { void loadWorkspace(); }, [loadWorkspace]);
 
@@ -161,7 +161,7 @@ export default function AgentWorkspace() {
       <div className="acr-head-actions">
         <button className="acr-btn acr-btn-light" onClick={() => openCopilot("Summarize the current agent findings and identify the highest-priority next action.")}>✧ <span>Global Copilot</span></button>
         <button className="acr-btn acr-btn-primary" onClick={() => document.getElementById("acr-collaboration")?.scrollIntoView({ behavior: "smooth" })}>↗ <span>Open Collaboration</span></button>
-        <button className="acr-icon-btn" aria-label="Refresh intelligence" onClick={() => void loadWorkspace()}>↻</button>
+        <button className="acr-icon-btn" aria-label="Refresh intelligence" onClick={() => void loadWorkspace(true)}>↻</button>
       </div>
     </header>
 

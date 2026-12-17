@@ -25,13 +25,11 @@ const money = (n?: number | null) => n == null ? "—" : formatUSD(n);
 const key = (v: any) => String(v ?? "").trim().toLowerCase();
 const severity = (v: any) => String(v ?? "").trim().toUpperCase();
 
-function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuStore: Map<string, any[]>, riskByCampaignId: Map<string, any>, today: string): Campaign {
+function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuStore: Map<string, any[]>, today: string): Campaign {
   const sku = String(p.sku_id ?? p.sku ?? p.product_id ?? "—");
   const store = String(p.store_id ?? "—");
   const start = date(p.planned_start_date), end = date(p.planned_end_date);
   const quantity = num(p, ["planned_quantity"]);
-  const campaignRisk = riskByCampaignId.get(String(p.campaign_id ?? ""));
-  const campaignRiskLevel = severity(campaignRisk?.campaign_risk_level ?? campaignRisk?.risk_level);
   const lookupKey = `${key(sku)}::${key(store)}`;
   const matchedInventory = inventoryBySkuStore.get(lookupKey);
   const inv = matchedInventory ? { ...p, ...matchedInventory } : (p.stock_quantity !== undefined ? p : undefined);
@@ -42,8 +40,6 @@ function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuSt
   const available = inv ? (nullableNum(inv, ["available_after_incoming"]) ?? ((stock ?? 0) + incoming)) : null;
   const shortage = inv ? num(inv, ["projected_shortage_units", "shortage_quantity"]) : 0;
   const invRisk = severity(inv?.campaign_risk_level ?? inv?.inventory_risk_level ?? inv?.promotion_risk);
-  const riskRank: Record<string, number> = { LOW: 1, MEDIUM: 2, HIGH: 3, CRITICAL: 4 };
-  const effectiveRiskLevel = (riskRank[campaignRiskLevel] ?? 0) >= (riskRank[invRisk] ?? 0) ? campaignRiskLevel || invRisk : invRisk;
   const nextDelivery = date(inv?.next_delivery_date ?? inv?.next_expected_delivery) || openPOs.map(r => date(r.expected_delivery_date)).filter(Boolean).sort()[0] || "";
   const evidenceDate = date(inv?.as_of_date ?? inv?.snapshot_date);
   const riskReasons: string[] = [];
@@ -69,16 +65,7 @@ function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuSt
   const explicitComplete = severity(p.campaign_status).includes("COMPLETE");
   const completedByDate = !!end && end <= today;
   const isCompleted = explicitComplete || completedByDate;
-  if (campaignRisk) {
-    const reason = String(campaignRisk.recommendation_reason ?? campaignRisk.risk_reason ?? "").trim();
-    if (reason) riskReasons.push(reason);
-    if (["CRITICAL", "HIGH", "MEDIUM"].includes(campaignRiskLevel)) {
-      riskReasons.push(`Campaign risk assessment is ${campaignRiskLevel}.`);
-    }
-  }
-  const hasRisk = ["CRITICAL", "HIGH", "MEDIUM"].includes(effectiveRiskLevel)
-    || riskReasons.some(reason => !reason.startsWith("No matching SKU/store inventory record"))
-    || poRisk.some(reason => reason.includes("delivery risk") || reason.includes("after campaign start"));
+  const hasRisk = riskReasons.length > 0 || poRisk.length > 0;
   let status = String(p.campaign_status ?? "PLANNED").toUpperCase();
   let tone: Tone = "planned";
   // Completion is the campaign lifecycle state. Keep risk as separate evidence;
@@ -93,7 +80,7 @@ function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuSt
     sku, store, status, discount: num(p,["planned_discount_pct"]), plannedPrice: num(p,["planned_selling_price"]),
     quantity, budget: num(p,["campaign_budget"]), campaignType: String(p.campaign_type ?? "—"),
     channel: String(p.marketing_channel ?? "—"), source: String(p.source_file ?? "—"), stock, incoming, available,
-    shortage, riskLevel: effectiveRiskLevel || "—", nextDelivery, poCount: openPOs.length, poRisk, evidenceDate,
+    shortage, riskLevel: invRisk || "—", nextDelivery, poCount: openPOs.length, poRisk, evidenceDate,
     riskReasons, riskState: hasRisk ? "RISK" : inv ? "NO RISK FLAG" : "UNKNOWN",
   };
 }
@@ -117,24 +104,15 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
   }
   const standardPlans = dashboardData?.marketing_campaign_plan ?? [];
   const simulatedPlans = dashboardData?.marketing_campaign_plan_sim ?? [];
-  const riskByCampaignId = new Map<string, any>();
-  for (const row of [...(dashboardData?.campaign_risk_analysis ?? []), ...(dashboardData?.campaign_recommendations ?? [])]) {
-    const id = String(row.campaign_id ?? "");
-    if (!id) continue;
-    riskByCampaignId.set(id, { ...(riskByCampaignId.get(id) ?? {}), ...row });
-  }
   // Use the exact same deduplicated portfolio and demo lifecycle rule as the
   // Executive Command Centre. Risk records remain evidence, never campaign status.
   const portfolio = buildCampaignPortfolio(standardPlans, simulatedPlans);
   const campaigns: Campaign[] = portfolio
     .map((p: any) => {
-      const assessed = assessCampaign(p, inventoryBySkuStore, poBySkuStore, riskByCampaignId, today);
+      const assessed = assessCampaign(p, inventoryBySkuStore, poBySkuStore, today);
       const lifecycle = getCampaignLifecycleStatus(p, today);
-      // Lifecycle and risk are separate dimensions: retain risk on live/upcoming campaigns,
-      // but never show a completed campaign as currently at risk.
-      const tone: Tone = lifecycle === "COMPLETED" ? "completed" : assessed.riskState === "RISK" ? "risk" : lifecycle === "IN_PROGRESS" ? "active" : "planned";
-      const status = lifecycle === "COMPLETED" ? "COMPLETED" : assessed.riskState === "RISK" ? `AT RISK · ${lifecycle.replace("_", " ")}` : lifecycle;
-      return { ...assessed, status, tone, riskState: assessed.riskState };
+      const tone: Tone = lifecycle === "COMPLETED" ? "completed" : lifecycle === "IN_PROGRESS" ? "active" : "planned";
+      return { ...assessed, status: lifecycle, tone, riskState: assessed.riskState };
     })
     .filter(c => c.start && c.end);
   const historyRows = dashboardData?.promotion_performance ?? [];
@@ -150,9 +128,7 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
   const statusCounts = getCampaignStatusCounts(portfolio);
   const completedCount = statusCounts.COMPLETED;
   const inProgressCount = statusCounts.IN_PROGRESS;
-  const sourceInventoryAsOf = dashboardData?.inventory_snapshot_as_of || getInventorySnapshotAsOf(dashboardData?.inventory_risks ?? [], dashboardData?.sim_inventory ?? []);
-  // Dec 17 is the demo scenario reference date; source snapshot date remains visible in the evidence note.
-  const demoReferenceDate = "2026-12-17";
+  const asOf = dashboardData?.inventory_snapshot_as_of || getInventorySnapshotAsOf(dashboardData?.inventory_risks ?? [], dashboardData?.sim_inventory ?? []);
 
   return <section className="calendar-page">
     <div className="calendar-heading"><div><div className="calendar-title-line"><h1>Campaign Calendar</h1><span className="calendar-tag">{dashboardData ? "CONNECTED BUSINESS DATA" : "WAITING FOR DATA"}</span></div><p>Campaign schedule with consistent campaign lifecycle status and connected inventory evidence.</p></div></div>
@@ -162,17 +138,17 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
       <div className="panel calendar-summary-card"><span>CAMPAIGNS IN PORTFOLIO</span><strong>{portfolio.length}</strong></div>
       <div className="panel calendar-summary-card"><span>IN PROGRESS</span><strong>{inProgressCount}</strong></div>
       <div className="panel calendar-summary-card"><span>COMPLETED</span><strong>{completedCount}</strong></div>
-      <div className="panel calendar-summary-card"><span>DEMO SCENARIO DATE</span><strong>{demoReferenceDate}</strong></div>
+      <div className="panel calendar-summary-card"><span>INVENTORY EVIDENCE AS OF</span><strong>{asOf}</strong></div>
     </div>
     <article className="panel month-panel">
-      <div className="month-heading"><h2>{monthName} — Campaign Schedule</h2><div className="calendar-legend"><span><i className="legend-dot risk-dot"/>At risk</span><span><i className="legend-dot active-dot"/>Planned / In progress</span><span><i className="legend-dot completed-dot"/>Completed</span></div></div>
+      <div className="month-heading"><h2>{monthName} — Campaign Schedule</h2><div className="calendar-legend"><span><i className="legend-dot active-dot"/>Planned / In progress</span><span><i className="legend-dot completed-dot"/>Completed</span></div></div>
       <div className="month-controls"><button className="secondary-button" onClick={() => changeMonth(-1)}>← Previous</button><button className="secondary-button" onClick={() => { const now = new Date(); setMonth(new Date(now.getFullYear(), now.getMonth(), 1)); }}>Today</button><button className="secondary-button" onClick={() => changeMonth(1)}>Next →</button></div>
-      <div className="calendar-grid">{["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(d => <div className="weekday" key={d}>{d}</div>)}{cells.map((day, i) => <div key={i} className={`calendar-day ${day ? "" : "empty-day"} ${day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "today" : ""}`} aria-current={day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "date" : undefined}>{day && <><strong>{month.toLocaleString("en-US", { month: "short" })} {day}</strong><div className="day-event-list">{dayEvents(day).map(c => <button key={c.id} className={`day-event ${c.tone}`} onClick={() => setSelected(c)} title={`${c.name} · ${c.status}`}>{c.tone === "risk" ? "⚠ " : c.tone === "completed" ? "✓ " : ""}{c.name}{c.tone === "risk" ? ` · ${c.status}` : ""}</button>)}</div></>}</div>)}</div>
+      <div className="calendar-grid">{["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(d => <div className="weekday" key={d}>{d}</div>)}{cells.map((day, i) => <div key={i} className={`calendar-day ${day ? "" : "empty-day"} ${day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "today" : ""}`} aria-current={day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "date" : undefined}>{day && <><strong>{month.toLocaleString("en-US", { month: "short" })} {day}</strong><div className="day-event-list">{dayEvents(day).map(c => <button key={c.id} className={`day-event ${c.tone}`} onClick={() => setSelected(c)} title={`${c.name} · ${c.status}`}>{c.tone === "risk" ? "⚠ " : c.tone === "completed" ? "✓ " : ""}{c.name}</button>)}</div></>}</div>)}</div>
       {selected && <div className="calendar-event-detail"><button className="close-detail" onClick={() => setSelected(null)}>×</button><div><span className={`calendar-status ${selected.tone}`}>{selected.status}</span><strong>{selected.name}</strong><small>{selected.id} · SKU {selected.sku} · Store {selected.store} · {selected.start} to {selected.end}</small><p>{selected.campaignType} · {selected.channel} · Discount {selected.discount}% · Planned quantity {selected.quantity.toLocaleString()}</p><p>Planned price: {money(selected.plannedPrice)} · Budget: {money(selected.budget)}</p>{selected.tone === "completed" && <p><b>Campaign outcome:</b> Marked completed in the campaign schedule. Actual sales and profit results are shown separately only where recorded performance data is available.</p>}<p><b>Stock evidence:</b> On hand {selected.stock == null ? "Not available" : selected.stock.toLocaleString()} · Incoming {selected.incoming.toLocaleString()} · Available after incoming {selected.available == null ? "Not available" : selected.available.toLocaleString()} · Shortage {selected.shortage.toLocaleString()}</p><p><b>Inventory risk:</b> {selected.riskLevel} · <b>Open POs:</b> {selected.poCount} · <b>Next delivery:</b> {selected.nextDelivery || "Not available"}</p><p><b>Historical inventory / PO evidence (not campaign status):</b> {selected.riskReasons.length || selected.poRisk.length ? [...selected.riskReasons, ...selected.poRisk].join(" ") : selected.riskState === "UNKNOWN" ? "Insufficient matching inventory evidence." : "No risk flag found in the available snapshot."}</p>{selected.tone === "completed" && selected.riskState === "RISK" && <p><b>Post-campaign review:</b> Historical inventory or purchase-order evidence indicates a risk flag. Review the campaign outcome separately; the risk flag alone does not prove a loss.</p>}<p><b>Evidence as of:</b> {selected.evidenceDate || "Not available"}. This is a snapshot-based assessment, not live inventory.</p></div></div>}
     </article>
     <article className="panel outcome-panel"><div className="panel-heading"><div><h2>Completed Campaigns</h2><p>Campaigns whose scheduled end date is before the December 18, 2026 demo date.</p></div><span className="panel-caption">{completedCount} completed</span></div><div className="outcome-scroll"><table className="outcome-table"><thead><tr><th>CAMPAIGN</th><th>SKU / STORE</th><th>CAMPAIGN DATES</th><th>PLANNED UNITS</th><th>DISCOUNT</th><th>PERFORMANCE OUTCOME</th></tr></thead><tbody>{campaigns.filter(c => c.tone === "completed").sort((a,b) => a.end.localeCompare(b.end)).map(c => <tr key={`completed-${c.id}`}><td>{c.name}<small>{c.id}</small></td><td>{c.sku}<small>{c.store}</small></td><td>{c.start}<small>to {c.end}</small></td><td>{c.quantity.toLocaleString()}</td><td>{c.discount}%</td><td><span className="outcome-status">Completed</span><small>Actual sales outcome is not linked to this campaign record.</small></td></tr>)}</tbody></table></div></article>
     <article className="panel outcome-panel"><div className="panel-heading"><div><h2>Historical Promotion Performance</h2><p>Recorded promotion results, shown separately from campaign schedules and inventory risk.</p></div><span className="panel-caption">{historyRows.length} records loaded</span></div><div className="outcome-scroll"><table className="outcome-table"><thead><tr><th>PROMOTION</th><th>STATUS</th><th>START</th><th>END</th><th>ACTUAL REVENUE</th><th>ACTUAL UNITS</th><th>DEMAND ACHIEVEMENT</th></tr></thead><tbody>{historyRows.map((p: any, i: number) => <tr key={String(p.promotion_id ?? i)}><td>{String(p.promotion_name ?? p.promotion_id ?? `Promotion ${i + 1}`)}</td><td>{String(p.promotion_status ?? "—")}</td><td>{date(p.start_date) || "—"}</td><td>{date(p.end_date) || "—"}</td><td>{money(num(p, ["actual_revenue"]))}</td><td>{num(p, ["actual_units_sold"]).toLocaleString()}</td><td>{p.demand_achievement_percent == null ? "—" : `${num(p, ["demand_achievement_percent"]).toFixed(1)}%`}</td></tr>)}</tbody></table></div></article>
-    <div className="calendar-footnote">Campaign lifecycle is calculated using the shared December 18, 2026 demo date. Demo scenario reference date is {demoReferenceDate}. Underlying inventory evidence is from the latest recorded snapshot ({sourceInventoryAsOf}); it is not live stock data. Historical risk evidence remains available in the Promotion Risk Centre.</div>
+    <div className="calendar-footnote">Campaign lifecycle is calculated using the shared December 18, 2026 demo date. Inventory evidence is from the latest recorded snapshot ({asOf}); it is not live stock data. Historical risk evidence remains available in the Promotion Risk Centre.</div>
     <button className="text-link" onClick={() => onNavigate("Promotion Risk Centre")}>Open Promotion Risk Centre →</button>
   </section>;
 }

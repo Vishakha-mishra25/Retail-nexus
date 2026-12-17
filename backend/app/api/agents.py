@@ -2,6 +2,7 @@
 from fastapi import APIRouter, HTTPException, Query
 
 from backend.app.agents.agent_service import AgentService
+from backend.app.services.campaign_investigation_service import CampaignInvestigationService
 
 router = APIRouter(
     prefix="/api/v1/agents",
@@ -57,6 +58,22 @@ def analyze_decisions(
         raise HTTPException(
             status_code=503,
             detail="Unable to analyze retail decisions.",
+        ) from exc
+
+
+@router.post("/campaign-investigation/{campaign_id}")
+def investigate_campaign(campaign_id: str):
+    """Run the seven specialist evidence checks and one concise Claude synthesis for a campaign."""
+    try:
+        return CampaignInvestigationService().investigate(campaign_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"Campaign investigation could not be completed: {str(exc)[:240]}",
         ) from exc
 
 

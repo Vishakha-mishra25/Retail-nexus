@@ -49,6 +49,38 @@ class CatalogRepository:
         return self.adapter.get_table_preview(schema, table, limit)
 
     
+    def get_table_rows_by_column(
+        self,
+        schema: str,
+        table: str,
+        column: str,
+        value: str,
+        limit: int = 1000,
+    ) -> list[dict[str, Any]]:
+        """Read rows matching one exact column value for a focused investigation."""
+        schema = self._validate_schema(schema)
+        table = self._validate_table(table)
+        if not column or not column.replace("_", "").isalnum():
+            raise ValueError("Invalid column name.")
+        if value is None or not str(value).strip():
+            raise ValueError("A non-empty filter value is required.")
+        if not 1 <= limit <= 1000:
+            raise ValueError("Row limit must be between 1 and 1000.")
+
+        query_method = getattr(self.adapter, "get_table_rows_by_column", None)
+        if callable(query_method):
+            return query_method(schema, table, column, str(value).strip(), limit)
+
+        # Safe adapter-neutral fallback. The filter column is validated and
+        # compared exactly; it is never interpolated into SQL by this layer.
+        rows = self.adapter.get_table_preview(schema, table, 20000)
+        target = str(value).strip().casefold()
+        return [
+            row for row in rows
+            if row.get(column) is not None
+            and str(row.get(column)).strip().casefold() == target
+        ][:limit]
+
     def get_table_rows_by_sku(
         self, schema: str, table: str, sku: str, limit: int = 100
     ) -> list[dict[str, Any]]:

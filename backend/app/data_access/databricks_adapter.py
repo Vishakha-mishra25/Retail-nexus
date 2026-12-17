@@ -65,6 +65,33 @@ class DatabricksAdapter:
                 columns = [item[0] for item in cursor.description]
                 return [dict(zip(columns, row)) for row in cursor.fetchall()]
     
+    def get_table_rows_by_column(
+        self, schema: str, table: str, column: str, value: str, limit: int = 1000
+    ) -> list[dict[str, Any]]:
+        """Query an exact, validated column/value pair using bound parameters."""
+        schema = self._schema(schema)
+        table = self._validate_identifier(table, "table name")
+        column = self._validate_identifier(column, "column name")
+        if value is None or not str(value).strip():
+            raise ValueError("A non-empty filter value is required.")
+        if not 1 <= limit <= 1000:
+            raise ValueError("Row limit must be between 1 and 1000.")
+
+        qualified = f"`{self.catalog}`.`{schema}`.`{table}`"
+        with open_databricks_connection(self.settings) as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(f"SELECT * FROM {qualified} LIMIT 0")
+                available = {str(item[0]).casefold(): str(item[0]) for item in (cursor.description or [])}
+                actual_column = available.get(column.casefold())
+                if not actual_column:
+                    return []
+                cursor.execute(
+                    f"SELECT * FROM {qualified} WHERE LOWER(CAST(`{actual_column}` AS STRING)) = LOWER(:value) LIMIT {int(limit)}",
+                    {"value": str(value).strip()},
+                )
+                names = [item[0] for item in cursor.description]
+                return [dict(zip(names, row)) for row in cursor.fetchall()]
+
     def get_table_rows_by_sku(
         self, schema: str, table: str, sku: str, limit: int = 100
     ) -> list[dict[str, Any]]:

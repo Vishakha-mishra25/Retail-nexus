@@ -54,6 +54,9 @@ class AgentService:
     @staticmethod
     def _serialize(finding: AgentFinding) -> dict[str, Any]:
         evidence = finding.evidence if isinstance(finding.evidence, dict) else {}
+        source_row = evidence.get("source_record") if isinstance(evidence.get("source_record"), dict) else {}
+        sku = next((source_row.get(k) for k in ("sku", "sku_id", "product_sku", "product_id", "item_sku") if source_row.get(k) not in (None, "")), None)
+        store_id = next((source_row.get(k) for k in ("store_id", "store_code", "location_id") if source_row.get(k) not in (None, "")), None)
         return {
             "agent_id": finding.agent_id,
             "decision_id": finding.decision_id,
@@ -62,6 +65,9 @@ class AgentService:
             "root_cause": finding.root_cause,
             "business_risk": finding.business_risk,
             "recommended_action": finding.recommended_action,
+            "sku": sku,
+            "product_id": sku,
+            "store_id": store_id,
             "lifecycle": "NOT_APPLICABLE",
             "is_actionable": True,
             "evidence": evidence,

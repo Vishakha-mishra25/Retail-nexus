@@ -3,12 +3,12 @@ import "./styles.css";
 import { formatCompactUSD, formatUSD } from "./currency";
 import { buildCampaignPortfolio, getCampaignStatusCounts } from "./campaignLifecycle";
 
-const PromotionPlanner = lazy(() => import("./PromotionPlanner"));
-const PromotionRiskCentre = lazy(() => import("./PromotionRiskCentre"));
-const AIInvestigation = lazy(() => import("./AIInvestigation"));
-const RecommendationSimulator = lazy(() => import("./RecommendationSimulator"));
-const CampaignCalendar = lazy(() => import("./CampaignCalendar"));
-const AgentWorkspace = lazy(() => import("./AgentWorkspace"));
+import PromotionPlanner from "./PromotionPlanner";
+import PromotionRiskCentre from "./PromotionRiskCentre";
+import AIInvestigation from "./AIInvestigation";
+import RecommendationSimulator from "./RecommendationSimulator";
+import CampaignCalendar from "./CampaignCalendar";
+import AgentWorkspace from "./AgentWorkspace";
 const CopilotPanel = lazy(() => import("./CopilotPanel"));
 
 type Risk = {
@@ -257,7 +257,7 @@ export default function App() {
       const saved = sessionStorage.getItem("rn_selected_investigation");
       const parsed = saved ? JSON.parse(saved) : null;
       const requestedId = new URLSearchParams(window.location.search).get("riskId");
-      return parsed && requestedId && String(parsed.id) === requestedId ? parsed : null;
+      return parsed && (!requestedId || String(parsed.id) === requestedId) ? parsed : null;
     } catch { return null; }
   });
   const [simulatorRecommendation, setSimulatorRecommendation] = useState<any>(() => {
@@ -269,6 +269,7 @@ export default function App() {
   const [dashboardData, setDashboardData] = useState<DashboardOverview | null>(null);
 const [dashboardLoading, setDashboardLoading] = useState(false);
 const [dashboardError, setDashboardError] = useState("");
+const [workspaceReady, setWorkspaceReady] = useState(false);
 
 useEffect(() => {
   if (!authToken) return;
@@ -276,6 +277,7 @@ useEffect(() => {
   const controller = new AbortController();
 
   const loadDashboard = async (forceRefresh = true) => {
+    setWorkspaceReady(false);
     setDashboardLoading(true);
     setDashboardError("");
 
@@ -317,8 +319,11 @@ useEffect(() => {
         preload("agents", "/api/v1/agents/analyze?limit=100"),
         preload("recommendations", "/api/v1/recommendations"),
         preload("approvals", "/api/v1/approvals?limit=100"),
-        preload("promotion-options", "/api/v1/promotion-planner/options"),
+        preload("promotion-options-us-locations-v1", "/api/v1/promotion-planner/options"),
       ]);
+      // Mount every workspace module only after the shared login-time data warm-up
+      // has finished. Hidden modules stay mounted, so navigation does not refetch.
+      setWorkspaceReady(true);
           } catch (error) {
       if (!controller.signal.aborted) {
         setDashboardError(
@@ -326,7 +331,10 @@ useEffect(() => {
         );
       }
     } finally {
-      if (!controller.signal.aborted) setDashboardLoading(false);
+      if (!controller.signal.aborted) {
+        setDashboardLoading(false);
+        setWorkspaceReady(true);
+      }
     }
   };
 
@@ -374,7 +382,10 @@ useEffect(() => {
     }
     setAuthToken(null); setAuthUser(null); setProfileOpen(false);
     setCopilotOpen(false); setActiveNav("Executive Command Centre");
-    sessionStorage.removeItem("rn_simulator_recommendation"); setSimulatorRecommendation(null);
+    sessionStorage.removeItem("rn_simulator_recommendation");
+    sessionStorage.removeItem("rn_selected_investigation");
+    for (const key of Object.keys(sessionStorage)) if (key.startsWith("rn_ai_investigation_v3:")) sessionStorage.removeItem(key);
+    setInvestigationRisk(null); setSimulatorRecommendation(null); setWorkspaceReady(false);
   };
 
   // Keep all hooks above conditional rendering. A hook-order change here
@@ -472,10 +483,10 @@ useEffect(() => {
       url.searchParams.set("riskId", String(activeRisk.id ?? ""));
       url.searchParams.set("sku", String(activeRisk.sku ?? ""));
     } else {
+      // Keep the selected investigation context while navigating between modules.
+      // It is cleared only when the user selects a different risk or signs out.
       url.searchParams.delete("riskId");
       url.searchParams.delete("sku");
-      setInvestigationRisk(null);
-      sessionStorage.removeItem("rn_selected_investigation");
     }
     window.history.replaceState({}, "", url.toString());
   };
@@ -514,12 +525,28 @@ useEffect(() => {
       </header>
 
       <main className="content">
+        {!workspaceReady ? <section className="panel empty-state">Loading Retail Nexus workspace and connected data…</section> : <>
         <Suspense fallback={<section className="panel empty-state">Loading workspace module…</section>}>
-        {activeNav === "Promotion Planner" ? <PromotionPlanner onNavigate={go} dashboardData={dashboardData} authToken={authToken}/> : activeNav === "Promotion Risk Centre" ? <PromotionRiskCentre query={query} onNavigate={go} dashboardData={dashboardData} onSelectRisk={selectInvestigationRisk}/> : activeNav === "AI Investigations" ? <AIInvestigation onNavigate={go} onSimulate={(payload) => { setSimulatorRecommendation(payload); try { sessionStorage.setItem("rn_simulator_recommendation", JSON.stringify(payload)); } catch { /* best effort */ } go("Recommendation Simulator"); }} risk={investigationRisk} authToken={authToken}/> : activeNav === "Recommendation Simulator" ? <RecommendationSimulator onNavigate={go} dashboardData={dashboardData} selectedSku={investigationRisk?.sku} riskContext={investigationRisk} recommendation={simulatorRecommendation} authToken={authToken}/> : activeNav === "Campaign Calendar" ? <CampaignCalendar onNavigate={go} dashboardData={dashboardData}/> : activeNav === "Agent Control Room" ? <AgentWorkspace/> : activeNav !== "Executive Command Centre" ? <section className="module-placeholder">
-          <span className="eyebrow">RETAIL NEXUS AI · WORKSPACE</span><h1>{activeNav}</h1>
-          <p>This module will be implemented next, using the same approved Stitch design system.</p>
-          <button className="primary-button" onClick={() => go("Executive Command Centre")}>← Back to Executive Command Centre</button>
-        </section> : <>
+        <div className="workspace-page" style={{ display: activeNav === "Promotion Planner" ? "block" : "none" }}>
+          <PromotionPlanner onNavigate={go} dashboardData={dashboardData} authToken={authToken}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "Promotion Risk Centre" ? "block" : "none" }}>
+          <PromotionRiskCentre query={query} onNavigate={go} dashboardData={dashboardData} onSelectRisk={selectInvestigationRisk}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "AI Investigations" ? "block" : "none" }}>
+          <AIInvestigation onNavigate={go} onSimulate={(payload) => { setSimulatorRecommendation(payload); try { sessionStorage.setItem("rn_simulator_recommendation", JSON.stringify(payload)); } catch { /* best effort */ } go("Recommendation Simulator"); }} risk={investigationRisk} authToken={authToken}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "Recommendation Simulator" ? "block" : "none" }}>
+          <RecommendationSimulator onNavigate={go} dashboardData={dashboardData} selectedSku={investigationRisk?.sku} riskContext={investigationRisk} recommendation={simulatorRecommendation} authToken={authToken}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "Campaign Calendar" ? "block" : "none" }}>
+          <CampaignCalendar onNavigate={go} dashboardData={dashboardData}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "Agent Control Room" ? "block" : "none" }}>
+          <AgentWorkspace authToken={authToken}/>
+        </div>
+        <div className="workspace-page" style={{ display: activeNav === "Executive Command Centre" ? "block" : "none" }}>
+          <>
           <div className="page-heading">
             <div><div className="title-line"><h1>Executive Command Centre</h1><span className="illustrative-tag">RETAIL BUSINESS OVERVIEW</span></div>
               <p>One view of campaign performance, sales, inventory health and supplier operations.</p></div>
@@ -585,8 +612,10 @@ useEffect(() => {
             </article>
           </section>
           <footer className="footer"><span>RETAIL NEXUS AI</span><span>{dashboardError || "Connected retail analytics · Recommendations are decision support and are not applied automatically."}</span></footer>
-        </>}
+          </>
+        </div>
         </Suspense>
+        </>}
       </main>
     </div>
     {activeKpi && <div className="kpi-modal-backdrop" role="presentation" onMouseDown={e => { if (e.target === e.currentTarget) setActiveKpi(null); }}>
