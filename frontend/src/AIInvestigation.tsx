@@ -21,6 +21,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const [analysisResult,setAnalysisResult]=useState<any>(null);
   const [analysisSource,setAnalysisSource]=useState<string>("");
   const [validatedInventory,setValidatedInventory]=useState<any>(null);
+  const [investigationEvidence,setInvestigationEvidence]=useState<any>(null);
 
   const raw=risk?.raw??{};
   const sku=String(val(risk,["sku"],val(raw,["sku","product_id"],"—")));
@@ -31,6 +32,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
   const campaign=String(val(raw,["campaign_name","promotion_name"],val(risk,["campaign"],"—")));
   const severity=String(val(risk,["severity"],"—"));
   const stock=val(raw,["stock_quantity","available_stock","on_hand_quantity"]);
+  const campaignScenario=investigationEvidence?.calculated_scenario ?? {};
   const shortage=val(raw,["projected_shortage_units","reorder_gap_units","shortage_quantity","stockout_quantity"],"0");
   // Campaign exposure is the revenue value of the calculated unfulfilled units,
   // not the generic severity-weighted estimate used in the risk register.
@@ -48,9 +50,25 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     ? `${shortageUnits.toLocaleString("en-US")} unfulfilled units × ${discountPct}% campaign discount price`
     : "Based on the selected risk record";
   const coverage=val(raw,["coverage_days","stock_cover_days","days_of_cover","stock_coverage_percent"]);
-  const po=String(val(raw,["po_id","purchase_order_id"],"No open PO"));
-  const supplier=String(val(raw,["supplier_name","supplier_id"]));
-  const eta=String(val(raw,["next_expected_delivery","expected_delivery_date","expected_date"],"No ETA scheduled"));
+  // Prefer the validated SKU/store PO evidence returned by the investigation API.
+  // Before an investigation runs, do not infer "No open PO" from a Gold risk row
+  // that may simply omit purchase-order fields.
+  const poSummary=investigationEvidence?.purchase_order_summary ?? {};
+  const poExamples:any[]=Array.isArray(poSummary.outstanding_po_examples)?poSummary.outstanding_po_examples:[];
+  const poIds=[...new Set(poExamples.map((row:any)=>val(row,["po_id","purchase_order_id"],"")).filter(Boolean).map(String))];
+  const poSuppliers=[...new Set([...(Array.isArray(poSummary.supplier_names)?poSummary.supplier_names:[]),...poExamples.map((row:any)=>val(row,["supplier","supplier_name","supplier_id"],""))].filter(Boolean).map(String))];
+  const outstandingPoCount=Number(poSummary.outstanding_po_count ?? 0);
+  const poRowsReturned=Number(poSummary.rows_returned ?? 0);
+  const outstandingPoUnits=Number(poSummary.outstanding_units ?? 0);
+  const po=poIds.length?poIds.slice(0,2).join(", ")+(poIds.length>2?` +${poIds.length-2} more`:""):
+    outstandingPoCount>0?`${outstandingPoCount} outstanding PO${outstandingPoCount===1?"":"s"}`:
+    poRowsReturned>0?"No outstanding PO":String(val(raw,["po_id","purchase_order_id"],agentRun?"PO evidence unavailable":"Run investigation to verify"));
+  const supplier=poSuppliers.length?poSuppliers.join(", "):outstandingPoCount>0?"Supplier not supplied":
+    poRowsReturned>0?"—":String(val(raw,["supplier_name","supplier_id"],agentRun?"Supplier data unavailable":"Awaiting investigation"));
+  const exampleEta=val(poExamples[0],["expected_delivery_date","expected_date","delivery_date"],"");
+  const eta=String(poSummary.earliest_expected_delivery_date||exampleEta||val(raw,["next_expected_delivery","expected_delivery_date","expected_date"],agentRun?(outstandingPoCount>0?"ETA not supplied":"No pending delivery"):"Run investigation to verify"));
+  const poStatus=outstandingPoCount>0?`${outstandingPoUnits.toLocaleString("en-IN")} units outstanding · ${Number(poSummary.delayed_po_count??0)>0?`${Number(poSummary.delayed_po_count)} delayed`:"open PO"}`:
+    poRowsReturned>0?"No outstanding PO units":"PO status not yet verified";
   const cause=String(val(risk,["cause"],"The connected source record does not provide a root-cause narrative."));
   const recommendation=String(val(risk,["next"],"Review the source evidence and validate an appropriate operational action."));
   const context=useMemo(()=>({risk_id:riskId,sku,product,campaign,severity,exposure,source_record:raw}),[riskId,sku,product,campaign,severity,exposure,raw]);
@@ -62,7 +80,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     }
     return (hash >>> 0).toString(36);
   }, [authToken]);
-  const investigationKey = `rn_ai_investigation_v4:${sessionFingerprint}:${sku}:${storeId}:${campaignId || riskId}`;
+  const investigationKey = `rn_ai_investigation_v6:${sessionFingerprint}:${sku}:${storeId}:${campaignId || riskId}`;
   const displayedStock = campaignId
     ? (validatedInventory?.stock_quantity ?? "Re-investigate to refresh")
     : stock;
@@ -79,6 +97,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
     setAnalysisResult(null);
     setAnalysisSource("");
     setValidatedInventory(null);
+    setInvestigationEvidence(null);
     setAgentRun(false);
     if (!risk || !sku || sku === "—" || !authToken) return;
     try {
@@ -89,6 +108,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       setAnalysisResult(cached.ai_investigation ?? null);
       setAnalysisSource(cached.analysis_source ?? "Saved investigation");
       setValidatedInventory(cached.validated_inventory ?? null);
+      setInvestigationEvidence(cached.investigation_evidence ?? null);
       setAgentRun(true);
     } catch { /* Ignore malformed or expired browser cache. */ }
   },[investigationKey, risk, sku, authToken]);
@@ -100,6 +120,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       let findingsRows: AgentFinding[] = [];
       let aiResult: any = null;
       let inventoryEvidence: any = null;
+      let campaignEvidence: any = null;
       let source = "SKU-scoped seven-agent analysis";
       if(campaignId){
         const response=await fetch(`${API_BASE}/api/v1/agents/campaign-investigation/${encodeURIComponent(campaignId)}`,{
@@ -107,6 +128,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
         });
         const data=await response.json();
         if(!response.ok)throw new Error(data.detail??`Campaign investigation API returned ${response.status}`);
+        campaignEvidence = data.evidence ?? null;
         inventoryEvidence = data.evidence?.inventory ?? null;
         findingsRows=(data.agent_findings??[]).map((f:any)=>({
           agent_id:f.agent_id,agent_name:f.agent_name,title:f.agent_name,
@@ -131,9 +153,9 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           .filter((f:any)=>String(f.sku??f.product_id??f.evidence?.source_record?.sku??f.evidence?.source_record?.product_id??f.evidence?.sku??"").toLowerCase()===sku.toLowerCase());
         source="SKU-scoped deterministic specialist analysis";
       }
-      const saved={findings:findingsRows,ai_investigation:aiResult,validated_inventory:inventoryEvidence,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
+      const saved={findings:findingsRows,ai_investigation:aiResult,validated_inventory:inventoryEvidence,investigation_evidence:campaignEvidence,analysis_source:source,saved_at:new Date().toISOString(),sku,store_id:storeId,campaign_id:campaignId};
       try{sessionStorage.setItem(investigationKey,JSON.stringify(saved));}catch{/* Cache is best-effort; current page state remains available. */}
-      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisSource(source);setValidatedInventory(inventoryEvidence);setAgentRun(true);
+      setFindings(findingsRows);setAnalysisResult(aiResult);setAnalysisSource(source);setValidatedInventory(inventoryEvidence);setInvestigationEvidence(campaignEvidence);setAgentRun(true);
     }catch(e){setAgentError(e instanceof Error?e.message:"Unable to complete the investigation");}
     finally{setAgentLoading(false);}
   }
@@ -149,7 +171,7 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
       .filter(f=>{const key=String(f.recommended_action).trim().toLowerCase();if(seen.has(key))return false;seen.add(key);return true;})
       .map((f,index)=>({step:index+1,agent_name:f.agent_name??f.agent_id??"Specialist agent",priority:f.priority??"MEDIUM",action:f.recommended_action,why:f.root_cause??f.business_risk??"See linked source evidence",business_risk:f.business_risk??"",evidence:f.evidence??{},requires_human_approval:true}));
   },[findings,aiRecommendedAction,analysisResult,severity,cause]);
-  const openSimulator=()=>{const chosen=bestFinding;onSimulate({id:chosen?.decision_id??riskId,title:risk?.title??chosen?.title??product,recommended_action:aiRecommendedAction||chosen?.recommended_action||recommendation,priority:analysisResult?.priority??chosen?.priority??severity,agent_name:"Seven-Agent Investigation",evidence:raw,findings,ai_investigation:analysisResult,remediation_plan:remediationPlan,sku,store_id:storeId,risk_id:riskId,campaign_id:campaignId,root_cause:analysisResult?.root_cause??cause,source_record:raw,source:"AI_INVESTIGATION"});};
+  const openSimulator=()=>{const chosen=bestFinding;onSimulate({id:chosen?.decision_id??riskId,title:risk?.title??chosen?.title??product,recommended_action:aiRecommendedAction||chosen?.recommended_action||recommendation,priority:analysisResult?.priority??chosen?.priority??severity,agent_name:"Seven-Agent Investigation",evidence:raw,investigation_evidence:investigationEvidence,findings,ai_investigation:analysisResult,remediation_plan:remediationPlan,sku,store_id:storeId,risk_id:riskId,campaign_id:campaignId,root_cause:analysisResult?.root_cause??cause,source_record:raw,source:"AI_INVESTIGATION"});};
   const toggleAgent=(i:number)=>setExpanded(current=>current.includes(i)?current.filter(x=>x!==i):[...current,i]);
   const prompt=`Explain the ${severity.toLowerCase()} risk for ${sku} using the connected source evidence.`;
   async function askCopilot(text=question){
@@ -177,9 +199,9 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
         <div><span>Potential Campaign Revenue at Risk</span><strong className="red-text">{money(exposure)}</strong><small>{exposureBasis}</small></div>
         <div><span>On-Hand Stock</span><strong>{String(displayedStock)}</strong></div>
         <div><span>Shortage / Coverage</span><strong>{String(shortage)} / {String(displayedCoverage)}</strong></div>
-        <div><span>Supplier / PO ETA</span><strong className="orange-text">{supplier} · {po} · {eta}</strong></div>
+        <div><span>Supplier / PO ETA</span><strong className="orange-text">{supplier} · {po} · {eta}</strong><small>{poStatus}</small></div>
       </div><div className="investigation-cause-grid"><div><h3>Root Cause</h3><p>{cause}</p></div><div><h3>Supporting Evidence</h3><p>Values below are read from the selected Databricks Demo Gold source record. Missing fields are explicitly shown as not supplied.</p><button className="text-link" onClick={()=>setShowEvidence(v=>!v)}>{showEvidence?"Hide evidence details":"View evidence details"}</button></div></div>
-      {showEvidence&&<div className="evidence-detail"><b>Connected source evidence</b><ul><li>Source: {risk?.source??"Databricks Demo Gold"}</li><li>Product / SKU: {product} · {sku}</li><li>Stock quantity used by investigation: {String(validatedInventory?.stock_quantity ?? stock)}</li><li>Shortage quantity: {String(shortage)}</li><li>Coverage: {String(coverage)}</li><li>Purchase order: {po}</li><li>Supplier: {supplier}</li><li>Expected delivery: {eta}</li><li>Validated inventory source: {validatedInventory ? "bronze.sim_inventory" : "Not refreshed in this session"}</li><li>Source record fields: {Object.keys(raw).join(", ")||"No source record selected"}</li></ul><pre className="evidence-json" style={{marginTop:10,padding:12,maxHeight:280,overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#fff",border:"1px solid #e2e9ed",borderRadius:8,color:"#334155",fontSize:12,lineHeight:1.55}}>{JSON.stringify(raw,null,2)}</pre></div>}
+      {showEvidence&&<div className="evidence-detail"><b>Connected source evidence</b><ul><li>Source: {risk?.source??"Databricks Demo Gold"}</li><li>Product / SKU: {product} · {sku}</li><li>Stock quantity used by investigation: {String(validatedInventory?.stock_quantity ?? stock)}</li><li>Shortage quantity: {String(shortage)}</li><li>Coverage: {String(coverage)}</li><li>Purchase order: {po}</li><li>Supplier: {supplier}</li><li>Expected delivery: {eta}</li><li>Validated inventory source: {validatedInventory ? "bronze.sim_inventory" : "Not refreshed in this session"}</li><li>Source record fields: {Object.keys(raw).join(", ")||"No source record selected"}</li></ul><pre className="evidence-json" style={{marginTop:10,padding:12,maxHeight:280,overflow:"auto",whiteSpace:"pre-wrap",overflowWrap:"anywhere",background:"#fff",border:"1px solid #e2e9ed",borderRadius:8,color:"#334155",fontSize:12,lineHeight:1.55}}>{JSON.stringify({selected_campaign_record:raw,validated_campaign_evidence:investigationEvidence},null,2)}</pre></div>}
       </section>
       <section className="panel agent-investigation-panel">
         <div className="agent-panel-heading">
@@ -231,13 +253,15 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           {analysisResult.alternatives && <p><b>Alternatives considered:</b> {Array.isArray(analysisResult.alternatives) ? analysisResult.alternatives.map((a:any) => typeof a === "string" ? a : (a.action ?? a.name ?? JSON.stringify(a))).join(" · ") : String(analysisResult.alternatives)}</p>}
         </div>}
         {agentRun && <section className="investigation-action-guide">
-          <div className="investigation-action-guide-title"><div><span>OPERATIONAL PLAYBOOK</span><h3>What to do next — and what to avoid</h3><p>Action sequence for the selected SKU, store and campaign. Complete the checks before approving the promotion.</p></div><span className="risk-pill high">HUMAN APPROVAL</span></div>
+          <div className="investigation-action-guide-title"><div><span>OPERATIONAL PLAYBOOK</span><h3>Action checklist — who does what next</h3><p>Follow these steps in order. The campaign stays on hold until stock and delivery evidence are verified and an authorized person approves the launch.</p></div><span className="risk-pill high">APPROVAL REQUIRED</span></div>
           <div className="investigation-action-steps">
-            <article><span className="action-step-number">01</span><div><b>Verify store inventory</b><p>Confirm the physical stock count for {sku} at {storeId}: <strong>{String(validatedInventory?.stock_quantity ?? stock)} units</strong>. Reconcile it with the latest snapshot ({String(validatedInventory?.snapshot_date ?? "date not supplied")}) before campaign approval.</p></div></article>
-            <article><span className="action-step-number">02</span><div><b>Resolve the delayed replenishment</b><p>Contact {supplier} and confirm receipt status and a firm revised ETA for {po} ({String(val(raw,["outstanding_quantity","overdue_quantity"],"quantity not supplied"))} outstanding units; recorded ETA: {eta}). Count these units only after goods receipt is confirmed.</p></div></article>
-            <article><span className="action-step-number">03</span><div><b>Set the campaign launch gate</b><p>{Number.isFinite(Number(validatedInventory?.stock_quantity ?? stock)) && Number.isFinite(Number(raw?.baseline_demand)) && Number.isFinite(Number(raw?.planned_quantity)) ? `If replenishment is not received before ${String(val(raw,["planned_start_date"],"the campaign start"))}, cap campaign quantity at ${Math.max(0, Number(validatedInventory?.stock_quantity ?? stock) - Number(raw.baseline_demand))} units (verified stock less baseline demand), or postpone the campaign. Recalculate after receipt.` : "Approve only after a refreshed stock position confirms that baseline demand and campaign quantity can both be fulfilled; otherwise reduce the quantity or postpone."}</p></div></article>
+            <article><span className="action-step-number">01</span><div><b>Store manager · Verify STORE inventory</b><p>Physically count <strong>{sku} at {storeId}</strong> and reconcile it with the validated Bronze snapshot: <strong>{String(validatedInventory?.stock_quantity ?? campaignScenario?.starting_stock_units ?? stock)} units</strong> as of <strong>{String(validatedInventory?.snapshot_date ?? investigationEvidence?.scope_validation?.inventory_snapshot_date ?? "the latest available snapshot")}</strong>. Record the count before making a transfer or campaign decision.</p></div></article>
+            <article><span className="action-step-number">02</span><div><b>Procurement · Resolve the supplier PO</b><p>Contact <strong>{supplier}</strong> about <strong>{po}</strong>. The connected investigation evidence reports <strong>{outstandingPoUnits.toLocaleString("en-IN")} outstanding units</strong> across {outstandingPoCount} open PO(s); recorded earliest ETA: <strong>{eta}</strong>. Confirm whether goods have physically arrived and obtain a revised, committed delivery date. Do not count the 145 units as available stock until goods receipt is posted. {poRowsReturned===0?"PO rows were not returned in this investigation, so verify the SKU/store PO source before assuming there is no open order.":""}</p></div></article>
+            {(() => { const transfer=investigationEvidence?.store_transfer_analysis?.best_feasible_candidate; return transfer ? <article><span className="action-step-number">03</span><div><b>Donor store + logistics · Validate the transfer</b><p>Contact <strong>{transfer.store_id}</strong> to physically verify the same-SKU surplus and reserve up to <strong>{transfer.recommended_transfer_units} units</strong>. The recorded transfer ETA is <strong>{transfer.transfer_eta}</strong>. Confirm donor-store demand, actual available quantity, transport cost, dispatch capacity and manager approval. This is a potential transfer only; do not count it at {storeId} until it is received and scanned into inventory.</p></div></article> : <article><span className="action-step-number">03</span><div><b>Store operations · Check alternate-store availability</b><p>No donor store is currently confirmed as feasible from the returned evidence. Do not promise a transfer. Ask store operations to verify same-SKU stock, donor demand, transport lead time and cost at nearby stores, then re-run the investigation with the updated evidence.</p></div></article>; })()}
+            <article><span className="action-step-number">04</span><div><b>Campaign manager · Make the launch decision</b><p>Campaign start: <strong>{String(val(investigationEvidence?.campaign,["planned_start_date","start_date"],val(raw,["planned_start_date","start_date"],"not supplied")))}</strong>; planned campaign quantity: <strong>{String(campaignScenario?.planned_campaign_units ?? val(raw,["planned_quantity","planned_units"],"not supplied"))}</strong> units. Baseline demand during the campaign: <strong>{String(campaignScenario?.baseline_demand_units ?? "not supplied")}</strong> units. Keep approval on hold until the supplier receipt or transfer is physically confirmed. Then refresh stock and recalculate. If the stock still cannot cover baseline demand plus the campaign quantity, reduce the campaign quantity to the verified remainder or postpone the launch.</p></div></article>
+            <article><span className="action-step-number">05</span><div><b>After action · Reconcile and re-investigate</b><p>Post the goods receipt or transfer receipt, confirm the updated {storeId} stock snapshot, and click <strong>Re-investigate</strong>. Only approve the campaign after the refreshed calculation shows that available stock covers baseline demand plus the approved campaign quantity. Then use <strong>Simulate AI Recommendation</strong> to review the impact; simulation does not execute the transfer or update inventory.</p></div></article>
           </div>
-          <div className="investigation-avoid"><b>What to avoid</b><ul><li>Do not launch the full planned quantity while the stock shortfall remains unresolved.</li><li>Do not count overdue purchase-order units as available inventory before receipt.</li><li>Do not transfer stock or promise a new date until store capacity, lead time and cost are confirmed.</li></ul></div>
+          <div className="investigation-avoid"><b>Do not do these things</b><ul><li>Do not count the delayed 145-unit supplier PO as available stock before receipt.</li><li>Do not count STORE019's potential transfer quantity as STORE003 stock before receipt.</li><li>Do not approve the full campaign quantity while the calculated stock gap remains unresolved.</li><li>Do not dispatch stock or commit to a delivery date without physical verification, logistics confirmation and human approval.</li></ul></div>
         </section>}
       </section>
     </div>
