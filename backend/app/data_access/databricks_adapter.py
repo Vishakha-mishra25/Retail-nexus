@@ -149,15 +149,19 @@ class DatabricksAdapter:
                     str(item[0]).casefold(): str(item[0])
                     for item in (cursor.description or [])
                 }
-                sku_candidates = ("sku", "sku_id", "product_sku", "product_id", "item_sku")
+                # Use one canonical SKU key. OR-ing every identifier column can
+                # accidentally include a different product when sku and product_id
+                # represent different identifier domains in the same source row.
+                sku_candidates = ("sku_id", "sku", "product_sku", "item_sku", "product_id")
                 sku_columns = [available[key] for key in sku_candidates if key in available]
                 if not sku_columns:
                     return []
 
-                conditions = [
-                    f"LOWER(CAST(`{column}` AS STRING)) = LOWER(:sku)"
+                sku_expression = "COALESCE(" + ", ".join(
+                    f"NULLIF(TRIM(CAST(`{column}` AS STRING)), '')"
                     for column in sku_columns
-                ]
+                ) + ")"
+                conditions = [f"LOWER({sku_expression}) = LOWER(:sku)"]
                 parameters: dict[str, Any] = {"sku": sku.strip()}
                 store_column = next(
                     (available[key] for key in ("store_id", "store_code", "location_id") if key in available),
@@ -170,7 +174,11 @@ class DatabricksAdapter:
                     return []
 
                 date_column = next(
-                    (available[key] for key in ("sale_date", "transaction_date", "order_date", "date", "event_date") if key in available),
+                    (available[key] for key in (
+                        "snapshot_date", "inventory_snapshot_date", "inventory_date",
+                        "sale_date", "transaction_date", "order_date", "date",
+                        "event_date", "snapshot_at", "updated_at", "created_at",
+                    ) if key in available),
                     None,
                 )
                 order = f" ORDER BY `{date_column}` DESC" if date_column else ""
