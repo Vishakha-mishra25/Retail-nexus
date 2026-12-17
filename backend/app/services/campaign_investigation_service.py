@@ -40,8 +40,8 @@ class CampaignInvestigationService:
 
         text = content.strip()
         # Remove common Markdown JSON fences without assuming they are present.
-        text = re.sub(r"^```(?:json)?\\s*", "", text, flags=re.IGNORECASE)
-        text = re.sub(r"\\s*```$", "", text).strip()
+        text = re.sub(r"^```(?:json)?\s*", "", text, flags=re.IGNORECASE)
+        text = re.sub(r"\s*```$", "", text).strip()
 
         decoder = json.JSONDecoder()
         # Claude may occasionally add a short preamble. Decode from the first
@@ -56,6 +56,50 @@ class CampaignInvestigationService:
             if isinstance(value, dict):
                 return value
         return None
+
+    @staticmethod
+    def _fallback_analysis(evidence: dict[str, Any], reason: str) -> dict[str, Any]:
+        """Preserve specialist evidence and provide a transparent fallback if Claude is truncated."""
+        inv = evidence.get("inventory") or {}
+        calc = evidence.get("calculated_scenario") or {}
+        po = evidence.get("purchase_order_summary") or {}
+        projected = calc.get("projected_stock_after_baseline_and_campaign")
+        stock = inv.get("stock_quantity")
+        overdue_count = int(po.get("overdue_po_count") or 0)
+        if projected is None or stock is None:
+            priority = "MEDIUM"
+            action = "Verify the latest store inventory and supplier delivery commitments before approving this campaign."
+            cause = "The available inventory evidence is insufficient to calculate reliable post-campaign stock."
+        elif float(projected) < 0:
+            priority = "HIGH"
+            action = "Reduce the planned campaign quantity or postpone the launch until confirmed replenishment covers the projected stock shortfall."
+            cause = f"Recorded stock is {stock} units; the scenario projects {abs(float(projected)):g} units below zero after baseline and planned campaign demand."
+        elif overdue_count:
+            priority = "MEDIUM"
+            action = "Confirm the delivery date and receipt of outstanding delayed purchase orders before final campaign approval."
+            cause = f"The scenario projects {float(projected):g} units remaining, but {overdue_count} delayed outstanding purchase-order record(s) remain unreceived."
+        else:
+            priority = "LOW"
+            action = "Refresh the inventory snapshot and confirm the planned campaign quantity with the store before approval."
+            cause = f"The available scenario projects {float(projected):g} units after baseline and campaign demand; revalidate the snapshot before launch."
+        return {
+            "priority": priority,
+            "root_cause": cause,
+            "business_impact": "This is an estimate based on recorded inventory, historical average demand and planned campaign quantity; it is not realized revenue or a guaranteed loss.",
+            "what_happens_if_no_action": "The campaign may proceed without resolving the identified stock or supplier uncertainty. Actual sales impact cannot be confirmed from the available snapshot alone.",
+            "recommended_action": action,
+            "prevention_plan": [
+                "Refresh the store's current on-hand inventory before approval.",
+                "Confirm outstanding purchase-order quantities and supplier delivery dates.",
+                "Recalculate campaign demand and projected stock before committing the promotion.",
+            ],
+            "alternatives": [
+                "Reduce planned campaign quantity and recalculate the stock scenario.",
+                "Reschedule the campaign if replenishment cannot be confirmed in time.",
+            ],
+            "synthesis_note": reason,
+            "recommendation_source": "RULE_BASED_EVIDENCE_FALLBACK",
+        }
 
     def investigate(self, campaign_id: str) -> dict[str, Any]:
         if not campaign_id or len(campaign_id) > 128:
@@ -125,33 +169,59 @@ class CampaignInvestigationService:
         request = LLMRequest(
             task="campaign_root_cause_investigation",
             system_prompt=(
-                "You are Retail Nexus AI powered by Claude. Investigate the campaign using ONLY the supplied evidence. "
-                "Identify root causes, distinguish facts from hypotheses, quantify consequences only from supplied calculations, "
-                "compare practical corrective actions, and choose one specific best-supported recommendation. "
-                "Do not invent demand uplift, current stock, delivery promises, savings, or store-transfer availability. "
-                "If the snapshot is stale, make verification the first prevention step. Keep every field concise: 1-2 sentences; "
-                "return the requested structured tool response only."
+                "You are Retail Nexus AI powered by Claude. Investigate only the supplied evidence. "
+                "Distinguish observed facts from hypotheses. Never invent demand uplift, current stock, "
+                "delivery promises, savings, or store-transfer availability. If evidence is stale or incomplete, "
+                "make verification the first action. Return compact JSON only."
             ),
             user_prompt=(
-                "Run a concise cross-functional root-cause investigation. Explain WHY the campaign may be at risk, "
-                "WHAT happens without intervention, HOW to prevent it, and compare feasible alternatives. "
-                "Do not assume a store transfer or replenishment is feasible without evidence.\n" +
-                json.dumps({"evidence": llm_evidence, "specialist_findings": findings}, default=str, separators=(",", ":"))
+                "Return ONLY one compact JSON object with exact keys: priority, root_cause, business_impact, "
+                "what_happens_if_no_action, recommended_action, prevention_plan (max 3 short strings), "
+                "alternatives (max 2 short strings). Keep under 350 words. Quantify only supplied calculations.\\n"
+                + json.dumps({"evidence": llm_evidence, "specialist_findings": findings}, default=str, separators=(",", ":"))
             ),
             context={"campaign_id": campaign_id, "sku": sku, "store_id": store},
-            max_output_tokens=1400,
+            # The previous 1,400-token cap truncated the multi-factor JSON response.
+            max_output_tokens=2600,
         )
-        llm_response = self.llm_gateway.generate(request)
-        analysis = self._parse_model_json(llm_response.content)
-        if not isinstance(analysis, dict):
-            analysis = {"raw_analysis": str(llm_response.content), "parse_warning": "Claude response could not be parsed as structured JSON."}
-        if not analysis.get("recommended_action"):
-            stop_reason = llm_response.metadata.get("stop_reason", "unknown")
-            raise RuntimeError(f"Claude response did not contain the required recommendation structure (Bedrock stop reason: {stop_reason}).")
+        llm_response = None
+        synthesis_error = None
+        try:
+            llm_response = self.llm_gateway.generate(request)
+            analysis = self._parse_model_json(llm_response.content)
+            action = (analysis or {}).get("recommended_action") or (analysis or {}).get("final_recommendation")
+            if not isinstance(analysis, dict) or not str(action or "").strip():
+                stop_reason = (llm_response.metadata or {}).get("stop_reason", "unknown")
+                synthesis_error = f"Claude did not return a complete recommendation (Bedrock stop reason: {stop_reason})."
+                analysis = self._fallback_analysis(evidence, synthesis_error)
+            else:
+                if not analysis.get("recommended_action"):
+                    analysis["recommended_action"] = analysis.get("final_recommendation")
+                analysis.setdefault("priority", "MEDIUM")
+                analysis.setdefault("root_cause", "See the evidence-based specialist findings.")
+                analysis.setdefault("business_impact", "Financial impact is limited to the supplied scenario calculations.")
+                analysis.setdefault("what_happens_if_no_action", "The identified operational uncertainty may remain unresolved.")
+                analysis.setdefault("prevention_plan", ["Refresh inventory and confirm supplier commitments before approval."])
+                analysis.setdefault("alternatives", [])
+        except Exception as exc:
+            synthesis_error = f"Claude synthesis unavailable: {str(exc)[:180]}"
+            analysis = self._fallback_analysis(evidence, synthesis_error)
+
+        is_fallback = bool(synthesis_error)
         return {
-            "status": "completed", "campaign_id": campaign_id, "product_id": sku, "store_id": store,
+            "status": "completed_with_fallback" if is_fallback else "completed",
+            "campaign_id": campaign_id, "product_id": sku, "store_id": store,
             "run_id": f"CAMPAIGN-INVESTIGATION-{datetime.now(timezone.utc).strftime('%Y%m%d%H%M%S%f')}",
-            "execution": {"specialist_analysis": "DETERMINISTIC_EVIDENCE_EXTRACTION", "reasoning_provider": llm_response.provider, "model": llm_response.model, "is_mock": bool(llm_response.metadata.get("is_mock", False))},
+            "execution": {
+                "specialist_analysis": "DETERMINISTIC_EVIDENCE_EXTRACTION",
+                "reasoning_provider": llm_response.provider if llm_response else "RULE_BASED_FALLBACK",
+                "model": llm_response.model if llm_response else None,
+                "is_mock": bool(llm_response.metadata.get("is_mock", False)) if llm_response else False,
+                "synthesis_status": "FALLBACK_USED" if is_fallback else "CLAUDE_COMPLETED",
+                "synthesis_note": synthesis_error,
+                "usage": llm_response.usage if llm_response else {},
+                "stop_reason": (llm_response.metadata or {}).get("stop_reason") if llm_response else None,
+            },
             "agent_findings": findings, "evidence": evidence, "ai_investigation": analysis,
             "requires_human_approval": True,
         }

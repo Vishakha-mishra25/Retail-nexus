@@ -81,8 +81,12 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           observations:Array.isArray(f.observations)?f.observations:[],
           evidence_source:f.evidence_source, evidence:f.evidence??{}
         }));
-        aiResult=data.ai_investigation??null;
-        source=`Campaign investigation · ${data.execution?.reasoning_provider??"specialist analysis"}`;
+        aiResult=data.ai_investigation
+          ? {...data.ai_investigation, _execution: data.execution ?? {}}
+          : null;
+        source=data.execution?.synthesis_status === "FALLBACK_USED"
+          ? "Campaign investigation · specialist evidence with rule-based fallback"
+          : `Campaign investigation · ${data.execution?.reasoning_provider??"specialist analysis"}`;
       }else{
         const params=new URLSearchParams({limit:"100",sku});
         if(storeId)params.set("store_id",storeId);
@@ -184,6 +188,10 @@ export default function AIInvestigation({ onNavigate, onSimulate, risk, authToke
           </div>
           <button className="primary-button" onClick={openSimulator} disabled={!agentRun}>Simulate AI Recommendation →</button>
         </div>
+        {analysisResult?._execution?.synthesis_status === "FALLBACK_USED" && <div className="sim-selection-note">
+          <strong>Claude synthesis was incomplete; evidence-based fallback shown</strong>
+          <p>{analysisResult?._execution?.synthesis_note ?? analysisResult?.synthesis_note ?? "The specialist evidence is preserved. The recommendation is based on the recorded inventory, demand and purchase-order evidence."}</p>
+        </div>}
         {analysisResult && <div className="sim-selection-note">
           <strong>Cross-functional AI assessment</strong>
           {analysisResult.what_happens_if_no_action && <p><b>If no action is taken:</b> {analysisResult.what_happens_if_no_action}</p>}
