@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import type { DashboardOverview } from "./App";
 import { formatUSD } from "./currency";
-import { buildCampaignPortfolio, getCampaignLifecycleStatus, getCampaignStatusCounts, getInventorySnapshotAsOf, CAMPAIGN_DEMO_AS_OF_DATE } from "./campaignLifecycle";
+import { buildCampaignPortfolio, getInventorySnapshotAsOf, CAMPAIGN_DEMO_AS_OF_DATE } from "./campaignLifecycle";
 
 type Tone = "active" | "risk" | "planned" | "completed" | "unknown";
 type Campaign = {
@@ -70,11 +70,12 @@ function assessCampaign(p: any, inventoryBySkuStore: Map<string, any>, poBySkuSt
   let tone: Tone = "planned";
   // Completion is the campaign lifecycle state. Keep risk as separate evidence;
   // never recolour a completed campaign as "At risk" just because an old snapshot flags it.
+  const isInProgress = !!start && !!end && start <= today && end >= today;
   if (isCompleted) { status = "COMPLETED"; tone = "completed"; }
-  else if (hasRisk) { status = "AT RISK"; tone = "risk"; }
-  else if (start <= today && end >= today) { status = "IN PROGRESS"; tone = "active"; }
-  else if (!inv) { status = "INSUFFICIENT EVIDENCE"; tone = "unknown"; }
-  else { status = "UPCOMING"; tone = "planned"; }
+  else if (hasRisk && isInProgress) { status = "AT RISK · IN PROGRESS"; tone = "risk"; }
+  else if (hasRisk) { status = "AT RISK · UPCOMING"; tone = "risk"; }
+  else if (isInProgress) { status = "IN PROGRESS"; tone = "active"; }
+  else { status = "PLANNED"; tone = "planned"; }
   return {
     id: String(p.campaign_id ?? ""), name: String(p.campaign_name ?? "Unnamed campaign"), start, end, tone,
     sku, store, status, discount: num(p,["planned_discount_pct"]), plannedPrice: num(p,["planned_selling_price"]),
@@ -108,12 +109,7 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
   // Executive Command Centre. Risk records remain evidence, never campaign status.
   const portfolio = buildCampaignPortfolio(standardPlans, simulatedPlans);
   const campaigns: Campaign[] = portfolio
-    .map((p: any) => {
-      const assessed = assessCampaign(p, inventoryBySkuStore, poBySkuStore, today);
-      const lifecycle = getCampaignLifecycleStatus(p, today);
-      const tone: Tone = lifecycle === "COMPLETED" ? "completed" : lifecycle === "IN_PROGRESS" ? "active" : "planned";
-      return { ...assessed, status: lifecycle, tone, riskState: assessed.riskState };
-    })
+    .map((p: any) => assessCampaign(p, inventoryBySkuStore, poBySkuStore, today))
     .filter(c => c.start && c.end);
   const historyRows = dashboardData?.promotion_performance ?? [];
   const [month, setMonth] = useState(() => { const now = new Date(); return new Date(now.getFullYear(), now.getMonth(), 1); });
@@ -125,9 +121,12 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
   const cells = useMemo(() => { const total = Math.ceil((firstWeekday + daysInMonth) / 7) * 7; return Array.from({ length: total }, (_, i) => { const d = i - firstWeekday + 1; return d < 1 || d > daysInMonth ? null : d; }); }, [firstWeekday, daysInMonth]);
   const dayEvents = (day: number) => { const d = `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`; return campaigns.filter(c => c.start <= d && c.end >= d); };
   const changeMonth = (offset: number) => setMonth(new Date(year, monthIndex + offset, 1));
-  const statusCounts = getCampaignStatusCounts(portfolio);
-  const completedCount = statusCounts.COMPLETED;
-  const inProgressCount = statusCounts.IN_PROGRESS;
+  // Counts follow the same assessed lifecycle shown on calendar events.
+  // Risk is an overlay: at-risk campaigns still count as in-progress when active.
+  const completedCount = campaigns.filter(c => c.tone === "completed").length;
+  const inProgressCount = campaigns.filter(c =>
+    c.tone !== "completed" && c.start <= today && c.end >= today
+  ).length;
   const asOf = dashboardData?.inventory_snapshot_as_of || getInventorySnapshotAsOf(dashboardData?.inventory_risks ?? [], dashboardData?.sim_inventory ?? []);
 
   return <section className="calendar-page">
@@ -141,7 +140,7 @@ export default function CampaignCalendar({ onNavigate, dashboardData }: Props) {
       <div className="panel calendar-summary-card"><span>INVENTORY EVIDENCE AS OF</span><strong>{asOf}</strong></div>
     </div>
     <article className="panel month-panel">
-      <div className="month-heading"><h2>{monthName} — Campaign Schedule</h2><div className="calendar-legend"><span><i className="legend-dot active-dot"/>Planned / In progress</span><span><i className="legend-dot completed-dot"/>Completed</span></div></div>
+      <div className="month-heading"><h2>{monthName} — Campaign Schedule</h2><div className="calendar-legend"><span><i className="legend-dot active-dot"/>Planned / In progress</span><span><i className="legend-dot risk-dot"/>At risk</span><span><i className="legend-dot completed-dot"/>Completed</span></div></div>
       <div className="month-controls"><button className="secondary-button" onClick={() => changeMonth(-1)}>← Previous</button><button className="secondary-button" onClick={() => { const now = new Date(); setMonth(new Date(now.getFullYear(), now.getMonth(), 1)); }}>Today</button><button className="secondary-button" onClick={() => changeMonth(1)}>Next →</button></div>
       <div className="calendar-grid">{["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map(d => <div className="weekday" key={d}>{d}</div>)}{cells.map((day, i) => <div key={i} className={`calendar-day ${day ? "" : "empty-day"} ${day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "today" : ""}`} aria-current={day && `${year}-${String(monthIndex + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}` === today ? "date" : undefined}>{day && <><strong>{month.toLocaleString("en-US", { month: "short" })} {day}</strong><div className="day-event-list">{dayEvents(day).map(c => <button key={c.id} className={`day-event ${c.tone}`} onClick={() => setSelected(c)} title={`${c.name} · ${c.status}`}>{c.tone === "risk" ? "⚠ " : c.tone === "completed" ? "✓ " : ""}{c.name}</button>)}</div></>}</div>)}</div>
       {selected && <div className="calendar-event-detail"><button className="close-detail" onClick={() => setSelected(null)}>×</button><div><span className={`calendar-status ${selected.tone}`}>{selected.status}</span><strong>{selected.name}</strong><small>{selected.id} · SKU {selected.sku} · Store {selected.store} · {selected.start} to {selected.end}</small><p>{selected.campaignType} · {selected.channel} · Discount {selected.discount}% · Planned quantity {selected.quantity.toLocaleString()}</p><p>Planned price: {money(selected.plannedPrice)} · Budget: {money(selected.budget)}</p>{selected.tone === "completed" && <p><b>Campaign outcome:</b> Marked completed in the campaign schedule. Actual sales and profit results are shown separately only where recorded performance data is available.</p>}<p><b>Stock evidence:</b> On hand {selected.stock == null ? "Not available" : selected.stock.toLocaleString()} · Incoming {selected.incoming.toLocaleString()} · Available after incoming {selected.available == null ? "Not available" : selected.available.toLocaleString()} · Shortage {selected.shortage.toLocaleString()}</p><p><b>Inventory risk:</b> {selected.riskLevel} · <b>Open POs:</b> {selected.poCount} · <b>Next delivery:</b> {selected.nextDelivery || "Not available"}</p><p><b>Historical inventory / PO evidence (not campaign status):</b> {selected.riskReasons.length || selected.poRisk.length ? [...selected.riskReasons, ...selected.poRisk].join(" ") : selected.riskState === "UNKNOWN" ? "Insufficient matching inventory evidence." : "No risk flag found in the available snapshot."}</p>{selected.tone === "completed" && selected.riskState === "RISK" && <p><b>Post-campaign review:</b> Historical inventory or purchase-order evidence indicates a risk flag. Review the campaign outcome separately; the risk flag alone does not prove a loss.</p>}<p><b>Evidence as of:</b> {selected.evidenceDate || "Not available"}. This is a snapshot-based assessment, not live inventory.</p></div></div>}
