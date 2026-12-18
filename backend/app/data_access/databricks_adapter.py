@@ -177,8 +177,12 @@ class DatabricksAdapter:
                 if not sku_columns:
                     return []
 
+                # SKU identifiers may be represented as SKU01549 or SKU-4069
+                # across connected source tables. Normalize separators on both
+                # sides while keeping the comparison exact otherwise.
                 conditions = [
-                    f"LOWER(TRIM(CAST(`{column}` AS STRING))) = LOWER(:sku)"
+                    f"REGEXP_REPLACE(LOWER(TRIM(CAST(`{column}` AS STRING))), '[-_ ]', '') "
+                    "= REGEXP_REPLACE(LOWER(:sku), '[-_ ]', '')"
                     for column in sku_columns
                 ]
                 parameters: dict[str, Any] = {"sku": sku.strip()}
@@ -221,14 +225,14 @@ class DatabricksAdapter:
                 else:
                     canonical_sku_keys = sku_columns
 
-                expected_sku = sku.strip().casefold()
+                expected_sku = sku.strip().replace("-", "").replace("_", "").replace(" ", "").casefold()
                 expected_store = store_id.strip().casefold() if store_id else None
                 scoped_rows = []
                 for row in fetched:
                     row_lookup = {str(key).casefold(): value for key, value in row.items()}
                     sku_matches = any(
                         row_lookup.get(str(key).casefold()) is not None
-                        and str(row_lookup[str(key).casefold()]).strip().casefold() == expected_sku
+                        and str(row_lookup[str(key).casefold()]).strip().replace("-", "").replace("_", "").replace(" ", "").casefold() == expected_sku
                         for key in canonical_sku_keys
                     )
                     if not sku_matches:

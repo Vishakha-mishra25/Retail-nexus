@@ -92,22 +92,30 @@ class CopilotService:
 
     @staticmethod
     def _extract_sku_and_store(question: str, context: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
-        """Extract an explicit SKU/store from the request or selected finding context."""
+        """Extract explicit question identifiers first; use finding context only as fallback."""
         context = context or {}
-        candidates = [question]
-        for key in ("sku", "sku_id", "product_id", "store_id"):
-            value = context.get(key)
-            if value:
-                candidates.append(str(value))
-        evidence = context.get("evidence")
-        if isinstance(evidence, dict):
-            candidates.extend(str(evidence.get(k)) for k in ("sku", "sku_id", "product_id", "store_id") if evidence.get(k))
-        text = " ".join(candidates + [json.dumps(context, ensure_ascii=False, default=str)])
-        sku_match = re.search(r"\\bSKU[-_ ]?\\d{3,}\\b", text, flags=re.IGNORECASE)
-        store_match = re.search(r"\\bSTORE[-_ ]?\\d{2,}\\b", text, flags=re.IGNORECASE)
-        sku = re.sub(r"[-_ ]", "", sku_match.group(0)).upper() if sku_match else None
-        store = re.sub(r"[-_ ]", "", store_match.group(0)).upper() if store_match else None
-        return sku, store
+        question_text = str(question or "")
+        context_text = json.dumps(context, ensure_ascii=False, default=str)
+        sku_pattern = r"\\bSKU[-_ ]?\\d{3,}\\b"
+        store_pattern = r"\\bSTORE[-_ ]?\\d{2,}\\b"
+
+        question_sku = re.search(sku_pattern, question_text, flags=re.IGNORECASE)
+        if question_sku:
+            # Do not accidentally constrain an explicitly requested SKU to the
+            # store belonging to a different pre-selected finding.
+            question_store = re.search(store_pattern, question_text, flags=re.IGNORECASE)
+            sku_value = question_sku.group(0)
+            store_value = question_store.group(0) if question_store else None
+        else:
+            context_sku = re.search(sku_pattern, context_text, flags=re.IGNORECASE)
+            context_store = re.search(store_pattern, context_text, flags=re.IGNORECASE)
+            sku_value = context_sku.group(0) if context_sku else None
+            store_value = context_store.group(0) if context_store else None
+
+        def normalize_identifier(value: str | None) -> str | None:
+            return re.sub(r"[-_ ]", "", value).upper() if value else None
+
+        return normalize_identifier(sku_value), normalize_identifier(store_value)
 
     def _retrieve_sku_evidence(
         self, question: str, context: dict[str, Any] | None = None
@@ -148,7 +156,7 @@ class CopilotService:
             scoped = []
             for row in rows:
                 sku_values = [
-                    str(row.get(k)).strip().casefold()
+                    re.sub(r"[-_ ]", "", str(row.get(k)).strip()).casefold()
                     for k in ("sku_id", "sku", "product_sku", "item_sku", "product_id")
                     if row.get(k) not in (None, "")
                 ]
