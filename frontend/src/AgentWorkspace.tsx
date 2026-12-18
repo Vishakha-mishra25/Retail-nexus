@@ -117,11 +117,24 @@ export default function AgentWorkspace({ authToken }: { authToken: string | null
   const pendingCount = approvals.filter(a => text(a.status).toUpperCase() === "PENDING").length;
   const visibleFindings = findings.filter(f => filter === "ALL" || f.priority.toUpperCase() === filter);
 
-  const openCopilot = (question?: string) => {
+  const openCopilot = (question?: string, finding?: Finding) => {
     const q = question ?? threadQuestion;
     if (!q.trim()) { setNotice("Enter a question to add it to the shared investigation context."); return; }
-    window.dispatchEvent(new CustomEvent("retail-nexus-copilot-open", { detail: { question: q, context: "Agent Control Room" } }));
-    setNotice("Opened Global Copilot. The question is ready to be asked there.");
+    const selectedEvidence = finding ? {
+      source: "Agent Control Room selected finding",
+      decision_id: finding.decision_id,
+      agent_id: finding.agent_id,
+      priority: finding.priority,
+      title: finding.title,
+      root_cause: finding.root_cause,
+      business_risk: finding.business_risk,
+      recommended_action: finding.recommended_action,
+      evidence: finding.evidence,
+    } : {};
+    window.dispatchEvent(new CustomEvent("retail-nexus-copilot-open", {
+      detail: { question: q, context: "Agent Control Room", selectedEvidence },
+    }));
+    setNotice("Opened Global Copilot with the selected finding context.");
   };
 
   const requestApproval = async (finding: Finding) => {
@@ -208,7 +221,7 @@ export default function AgentWorkspace({ authToken }: { authToken: string | null
       {selected ? <div className="acr-selected-finding">
         <div><span className={`acr-priority ${priorityClass(selected.priority)}`}>{selected.priority}</span><strong>{selected.title}</strong><small>{selected.decision_id} · {selected.agent_id}</small></div>
         <p><b>Root cause:</b> {selected.root_cause}</p><p><b>Business risk:</b> {selected.business_risk}</p><p><b>Recommended action:</b> {selected.recommended_action}</p>
-        <button className="acr-btn acr-btn-primary" onClick={() => openCopilot(`Investigate ${selected.decision_id}: ${selected.title}. Explain root cause, evidence, business risk and recommended next step.`)}>Discuss this finding in Copilot</button>
+        <button className="acr-btn acr-btn-primary" onClick={() => openCopilot(`Investigate ${selected.decision_id}: ${selected.title}. Explain root cause, evidence, business risk and recommended next step.`, selected)}>Discuss this finding in Copilot</button>
       </div> : <div className="acr-thread-empty"><span>✧</span><div><strong>Start with a shared business question</strong><p>Select a finding below or ask Copilot to summarize the latest agent analysis. Only API-returned findings are shown here.</p></div></div>}
       <div className="acr-question-row">
         <span>To: {threadTarget}</span>

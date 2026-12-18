@@ -58,16 +58,18 @@ export default function CopilotPanel({ open, onClose, onOpen }: Props) {
   const [busy, setBusy] = useState(false);
   const [messageId, setMessageId] = useState(0);
   const [error, setError] = useState("");
+  const [selectedContext, setSelectedContext] = useState<Record<string, unknown>>({});
 
   // Agent Control Room can hand a focused investigation question to the
   // global Copilot without duplicating the chat implementation.
   useEffect(() => {
     const handleContextQuestion = (event: Event) => {
-      const custom = event as CustomEvent<{ question?: string; context?: string }>;
+      const custom = event as CustomEvent<{ question?: string; context?: string; selectedEvidence?: Record<string, unknown> }>;
       const incoming = custom.detail?.question?.trim();
       if (incoming) {
         setQuestion(incoming);
         setError("");
+        setSelectedContext(custom.detail?.selectedEvidence ?? {});
       }
     };
     window.addEventListener("retail-nexus-copilot-open", handleContextQuestion);
@@ -88,7 +90,7 @@ export default function CopilotPanel({ open, onClose, onOpen }: Props) {
       const response = await fetch(`${API_BASE}/api/v1/copilot/ask`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: prompt, conversation: priorConversation }),
+        body: JSON.stringify({ question: prompt, conversation: priorConversation, context: selectedContext }),
       });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail ?? `Copilot returned ${response.status}`);

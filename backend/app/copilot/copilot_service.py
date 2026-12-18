@@ -90,6 +90,84 @@ class CopilotService:
             return "INVENTORY_PRICING"
         return "ALL"
 
+    @staticmethod
+    def _extract_sku_and_store(question: str, context: dict[str, Any] | None = None) -> tuple[str | None, str | None]:
+        """Extract an explicit SKU/store from the request or selected finding context."""
+        context = context or {}
+        candidates = [question]
+        for key in ("sku", "sku_id", "product_id", "store_id"):
+            value = context.get(key)
+            if value:
+                candidates.append(str(value))
+        evidence = context.get("evidence")
+        if isinstance(evidence, dict):
+            candidates.extend(str(evidence.get(k)) for k in ("sku", "sku_id", "product_id", "store_id") if evidence.get(k))
+        text = " ".join(candidates + [json.dumps(context, ensure_ascii=False, default=str)])
+        sku_match = re.search(r"\\bSKU[-_ ]?\\d{3,}\\b", text, flags=re.IGNORECASE)
+        store_match = re.search(r"\\bSTORE[-_ ]?\\d{2,}\\b", text, flags=re.IGNORECASE)
+        sku = re.sub(r"[-_ ]", "", sku_match.group(0)).upper() if sku_match else None
+        store = re.sub(r"[-_ ]", "", store_match.group(0)).upper() if store_match else None
+        return sku, store
+
+    def _retrieve_sku_evidence(
+        self, question: str, context: dict[str, Any] | None = None
+    ) -> tuple[dict[str, Any] | None, dict[str, str]]:
+        """Retrieve exact SKU-scoped simulator rows in addition to aggregate Gold datasets."""
+        sku, store = self._extract_sku_and_store(question, context)
+        if not sku:
+            return None, {}
+        repository = getattr(self.decision_service, "repository", None)
+        if repository is None:
+            return {"sku": sku, "store": store, "source": "bronze simulator tables", "records": {}}, {
+                "sku_simulator": "Decision repository does not expose a data adapter."
+            }
+
+        records: dict[str, list[dict[str, Any]]] = {}
+        errors: dict[str, str] = {}
+        table_specs = {
+            "inventory": ("bronze", "sim_inventory", None),
+            "purchase_orders": ("bronze", "sim_purchase_orders", store),
+            "products": ("bronze", "sim_products", None),
+            "sales": ("bronze", "sim_sales_daily", store),
+            "campaigns": ("demo_gold", "marketing_campaign_plan_sim", store),
+        }
+        for key, (schema, table, store_filter) in table_specs.items():
+            try:
+                query = getattr(repository, "get_simulator_rows", None)
+                if callable(query):
+                    records[key] = query(schema, table, sku, store_filter, 1000)
+                else:
+                    records[key] = repository.get_table_rows_by_sku(schema, table, sku, 100)
+            except Exception as exc:
+                records[key] = []
+                errors[key] = f"{schema}.{table}: {type(exc).__name__}"
+
+        # Filter again at the application boundary so broad adapter fallbacks
+        # cannot accidentally leak rows for another SKU or store.
+        for key, rows in records.items():
+            scoped = []
+            for row in rows:
+                sku_values = [
+                    str(row.get(k)).strip().casefold()
+                    for k in ("sku_id", "sku", "product_sku", "item_sku", "product_id")
+                    if row.get(k) not in (None, "")
+                ]
+                if sku.casefold() not in sku_values:
+                    continue
+                row_store = str(row.get("store_id") or "").strip()
+                if store and key in {"purchase_orders", "sales", "campaigns"} and row_store and row_store.casefold() != store.casefold():
+                    continue
+                scoped.append(row)
+            records[key] = scoped
+
+        return {
+            "sku": sku,
+            "requested_store": store,
+            "source": "retail_nexus.bronze simulator tables + demo_gold campaign simulator",
+            "record_counts": {key: len(rows) for key, rows in records.items()},
+            "records": records,
+        }, errors
+
     def _retrieve_business_data(self) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
         repository = getattr(self.decision_service, "repository", None)
         datasets: dict[str, list[dict[str, Any]]] = {}
@@ -294,6 +372,7 @@ class CopilotService:
             decision_errors.append(f"decision_feed: {type(exc).__name__}")
 
         datasets, dataset_errors = self._retrieve_business_data()
+        sku_evidence, sku_evidence_errors = self._retrieve_sku_evidence(question, selected_context)
         campaign_analysis = self._campaign_analysis(datasets)
         evidence = [{
             "decision_id": r.get("decision_id"),
@@ -322,6 +401,8 @@ class CopilotService:
             "decision_feed_summary": summary,
             "decision_evidence": evidence,
             "selected_investigation_context": selected_context,
+            "exact_sku_investigation": sku_evidence,
+            "exact_sku_source_errors": sku_evidence_errors,
         }
 
         settings = get_settings()
@@ -378,7 +459,12 @@ class CopilotService:
                 "does not support it, say 'Not quantifiable from the available data'.\n"
                 "7. Do not state that you queried a table if its read failed. Report missing tables explicitly.\n"
                 "8. Never claim to execute changes. Recommendations require human approval.\n"
-                "9. Use natural professional language. Avoid repetitive boilerplate and generic filler.\n\n"
+                "9. Use natural professional language. Avoid repetitive boilerplate and generic filler.\\n"
+                "10. For an explicit SKU in the question, prioritize exact_sku_investigation records from the Bronze simulator sources. "
+                "These targeted exact-SKU rows supplement aggregate Gold previews. If exact_sku_investigation contains records, "
+                "NEVER claim that the SKU is absent merely because an aggregate Gold table has no matching row.\\n"
+                "11. Report each source separately: zero rows means no matching row was returned by that source; a source error "
+                "means it could not be verified. Never claim all domains were checked if a source errored.\\n\\n"
                 f"RESPONSE MODE: {intent.upper()}\n{format_instructions}"
             )
             user_prompt = (
@@ -397,17 +483,25 @@ class CopilotService:
             provider_name, model_name = response.provider, response.model
             is_mock = bool(response.metadata.get("is_mock", False))
 
+        targeted_counts = (sku_evidence or {}).get("record_counts", {})
+        combined_counts = {k: len(v) for k, v in datasets.items()}
+        combined_counts.update({f"sku_{k}": int(v) for k, v in targeted_counts.items()})
+        total_records = sum(combined_counts.values())
         return {
             "answer": answer,
             "provider": provider_name,
             "model": model_name,
             "is_mock": is_mock,
             "intent": intent,
-            "data_source": "retail_nexus.demo_gold + retail_nexus.gold.sim_decision_feed",
-            "records_retrieved": sum(len(v) for v in datasets.values()),
-            "dataset_total_records": sum(len(v) for v in datasets.values()),
-            "table_record_counts": {k: len(v) for k, v in datasets.items()},
-            "table_read_errors": {**dataset_errors, **({"decision_feed": decision_errors} if decision_errors else {})},
+            "data_source": "retail_nexus.demo_gold + retail_nexus.bronze SKU-scoped simulator evidence + gold.sim_decision_feed",
+            "records_retrieved": total_records,
+            "dataset_total_records": total_records,
+            "table_record_counts": combined_counts,
+            "table_read_errors": {
+                **dataset_errors,
+                **{f"sku_{k}": v for k, v in sku_evidence_errors.items()},
+                **({"decision_feed": decision_errors} if decision_errors else {}),
+            },
             "evidence": evidence,
             "charts": self._chart_data(campaign_analysis, decisions, business_metrics),
             "campaign_analysis": campaign_analysis,
